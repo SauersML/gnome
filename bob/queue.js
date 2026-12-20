@@ -1,8 +1,8 @@
-import { initBans, eligibleBans, applyBan } from './bans.js'
+import { initBans, applyBan } from './bans.js'
 import { publicCalls } from './activity.js'
 import { hasSlur } from './slurs.js'
 import { contextTurns } from './moderation.js'
-import { visible, recent, MAX_REPLY, MAX_PROMPT } from './room.js'
+import { replyText, recent, MAX_PROMPT } from './room.js'
 import { historyPage } from './history.js'
 
 export function initRoom(sql) {
@@ -14,12 +14,14 @@ export function initRoom(sql) {
     .exec('PRAGMA table_info(turns)')
     .toArray()
     .map((c) => c.name)
+  if (!cols.includes('interrupted')) sql.exec('ALTER TABLE turns ADD COLUMN interrupted INTEGER DEFAULT 0')
   if (!cols.includes('calls')) sql.exec('ALTER TABLE turns ADD COLUMN calls TEXT')
   if (!cols.includes('guestId')) sql.exec('ALTER TABLE turns ADD COLUMN guestId TEXT')
   if (!cols.includes('status'))
     sql.exec("ALTER TABLE turns ADD COLUMN status TEXT NOT NULL DEFAULT 'done'")
   if (!cols.includes('images'))
     sql.exec('ALTER TABLE turns ADD COLUMN images INTEGER NOT NULL DEFAULT 0')
+  sql.exec('CREATE INDEX IF NOT EXISTS guest_posts ON turns(guestId)')
   sql.exec('CREATE INDEX IF NOT EXISTS waiting ON turns(status,id)')
   sql.exec(
     'CREATE TABLE IF NOT EXISTS artwork(turn INTEGER, slot INTEGER, png BLOB NOT NULL, PRIMARY KEY(turn,slot))',
@@ -90,7 +92,7 @@ export function takeNext(sql) {
   const ids = []
   let prompt = ''
   for (const turn of waiting) {
-    if (prompt.length >= 512 && turn.prompt === prompt) {
+    if (prompt.length >= 512 && turn.prompt === prompt && turn.guestId === waiting[0].guestId) {
       ids.push(turn.id)
       continue
     }
@@ -108,17 +110,17 @@ export function takeNext(sql) {
   }
   const previous = sql
     .exec(
-      "SELECT prompt,reply FROM turns WHERE status IN ('done','grouped') AND id<? ORDER BY id DESC LIMIT 32",
+      "SELECT prompt,reply,guestId FROM turns WHERE status IN ('done','grouped') AND id<? ORDER BY id DESC LIMIT 32",
       ids[0],
     )
     .toArray()
     .reverse()
   for (const id of ids) sql.exec("UPDATE turns SET status='submitted' WHERE id=?", id)
-  return { id: ids.at(-1), ids, prompt, history: recent(contextTurns(previous)) }
+  return { id: ids.at(-1), ids, prompt, speaker: prompt === waiting[0].prompt ? waiting[0].guestId : null, history: recent(contextTurns(previous)) }
 }
 
 export function complete(sql, id, result, ids = [id]) {
-  const reply = visible(result.reply, MAX_REPLY)
+  const reply = replyText(result.reply)
   const images = (result.images ?? [])
     .slice(0, 2)
     .filter((b) => b instanceof Uint8Array && b.length > 0 && b.length <= 524288)
@@ -127,7 +129,7 @@ export function complete(sql, id, result, ids = [id]) {
     sql.exec("UPDATE turns SET status='grouped' WHERE id=?", earlier)
   for (const [slot, data] of images.entries())
     sql.exec('INSERT INTO artwork VALUES(?,?,?)', id, slot, data)
-  sql.exec("UPDATE turns SET reply=?,status='done',images=?,calls=? WHERE id=?", reply, images.length, JSON.stringify(publicCalls(result.calls, true)), id)
+  sql.exec("UPDATE turns SET reply=?,status='done',images=?,interrupted=?,calls=? WHERE id=?", reply, images.length, Number(result.interrupted === true), JSON.stringify(publicCalls(result.calls, true)), id)
 }
 
 const WATCHDOG_MS = 130000
@@ -153,18 +155,16 @@ export async function dispatchBatch(storage, runner) {
   const task = storage.transactionSync(() => takeNext(sql))
   if (task) {
     try {
-      const candidates = eligibleBans(sql).slice(0, 8)
-      const result = await runner.turn(task.prompt, task.history, { turnId: task.id, candidates })
+      const result = await runner.turn(task.prompt, task.history, { turnId: task.id, speaker: task.speaker })
       storage.transactionSync(() => {
         // Only the chat tool channel can request a ban. Text is always inert.
         const actions = []
-        for (const { guestId } of candidates) {
-          if (!Array.isArray(result.bans) || !result.bans.includes(guestId)) continue
+        for (const guestId of new Set(Array.isArray(result.bans) ? result.bans : [])) {
           const status = applyBan(sql, guestId) ? 'completed' : 'failed'
-          actions.push({ kind: 'ban_ip', status })
+          actions.push({ kind: 'ban_ip', status, guestId })
         }
         const calls = publicCalls(result.calls, true).filter((c) => c.kind !== 'ban_ip')
-        complete(sql, task.id, { ...result, calls: [...calls.slice(0, 32 - actions.length), ...actions] }, task.ids)
+        complete(sql, task.id, { ...result, calls: [...calls.slice(0, Math.max(0, 32 - actions.length)), ...actions] }, task.ids)
       })
     } catch {
       storage.transactionSync(() => {

@@ -1,106 +1,57 @@
-// Only the server supplies the opaque network digest and guest ID. Never store
-// prompts or IP addresses here. The room serializes these synchronous calls.
-const WINDOW = 10 * 60 * 1000
-const DURATION = 60 * 60 * 1000
-const MAX_EVENTS = 4096
-const MAX_BANS = 512
-const validNetwork = (value) => typeof value === 'string' && /^[0-9a-f]{64}$/i.test(value)
-const validGuest = (value) => typeof value === 'string' && /^[0-9A-F]{8}$/.test(value)
+// Bob chooses a public guest ID. The room resolves it without exposing the IP.
+const HOUR = 60 * 60 * 1000
+const WEEK = 7 * 24 * HOUR
+const validNetwork = value => typeof value === 'string' && /^[0-9a-f]{64}$/i.test(value)
+const validGuest = value => typeof value === 'string' && /^[0-9A-F]{8}$/.test(value)
 
 export function initBans(sql) {
-  sql.exec(`CREATE TABLE IF NOT EXISTS abuse_events(
-    id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, network TEXT NOT NULL,
-    guest TEXT NOT NULL, ambiguous INTEGER NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('slur','repeat'))
-  )`)
-  sql.exec('CREATE INDEX IF NOT EXISTS abuse_time ON abuse_events(ts)')
-  sql.exec('CREATE INDEX IF NOT EXISTS abuse_guest ON abuse_events(guest,network)')
-  sql.exec(
-    'CREATE TABLE IF NOT EXISTS network_bans(network TEXT PRIMARY KEY, expires INTEGER NOT NULL)',
-  )
+  sql.exec('CREATE TABLE IF NOT EXISTS network_bans(network TEXT PRIMARY KEY, expires INTEGER NOT NULL)')
   sql.exec('CREATE INDEX IF NOT EXISTS ban_time ON network_bans(expires)')
+  sql.exec('CREATE TABLE IF NOT EXISTS guest_network(guest TEXT PRIMARY KEY, network TEXT NOT NULL, expires INTEGER NOT NULL)')
+  sql.exec('CREATE INDEX IF NOT EXISTS guest_time ON guest_network(expires)')
+  sql.exec('CREATE TABLE IF NOT EXISTS guest_bans(guest TEXT PRIMARY KEY, expires INTEGER NOT NULL)')
+  sql.exec('CREATE INDEX IF NOT EXISTS guest_ban_time ON guest_bans(expires)')
+  // Retire rejection counts. The transcript and active bans stay intact.
+  sql.exec('DROP TABLE IF EXISTS abuse_events')
 }
 
 function expire(sql, now) {
-  sql.exec('DELETE FROM abuse_events WHERE ts<=?', now - WINDOW)
   sql.exec('DELETE FROM network_bans WHERE expires<=?', now)
+  sql.exec('DELETE FROM guest_network WHERE expires<=?', now)
+  sql.exec('DELETE FROM guest_bans WHERE expires<=?', now)
 }
 
-function active(sql, network) {
-  return sql.exec('SELECT 1 FROM network_bans WHERE network=?', network).toArray().length > 0
+export function rememberGuest(sql, network, guest, now = Date.now()) {
+  if (validGuest(guest) && validNetwork(network))
+    sql.exec('INSERT OR REPLACE INTO guest_network VALUES(?,?,?)',guest,network.toLowerCase(),now+WEEK)
 }
 
-export function isBanned(sql, network, now = Date.now()) {
+function restrict(sql, network, until) {
+  sql.exec('INSERT INTO network_bans VALUES(?,?) ON CONFLICT(network) DO UPDATE SET expires=MAX(expires,excluded.expires)',network,until)
+}
+
+export function isBanned(sql, network, now = Date.now(), guest) {
   expire(sql, now)
-  return validNetwork(network) && active(sql, network.toLowerCase())
+  if (validGuest(guest)) {
+    const active = sql.exec('SELECT expires FROM guest_bans WHERE guest=?', guest).toArray()[0]
+    if (active) {
+      if (validNetwork(network)) restrict(sql, network.toLowerCase(), active.expires)
+      return true
+    }
+  }
+  return validNetwork(network) &&
+    sql.exec('SELECT 1 FROM network_bans WHERE network=?',network.toLowerCase()).toArray().length > 0
 }
 
-export function noteAbuse(sql, network, viewerId, kind, now = Date.now()) {
-  if (!validNetwork(network) || !validGuest(viewerId) || (kind !== 'slur' && kind !== 'repeat'))
+export function applyBan(sql, guest, now = Date.now()) {
+  if (!validGuest(guest)) return false
+  expire(sql,now)
+  const record = sql.exec('SELECT network FROM guest_network WHERE guest=?',guest).toArray()[0]
+  // A guest who posted before address mapping began can still be banned.
+  // Resolve their address when they next attempt to post.
+  if (!record && !sql.exec('SELECT 1 FROM turns WHERE guestId=? LIMIT 1',guest).toArray().length)
     return false
-  if (isBanned(sql, network, now)) return false
-  network = network.toLowerCase()
-  // Preserve the ambiguity marker for this ID even when an older event
-  // later falls out of the bounded event log.
-  const collision =
-    sql
-      .exec('SELECT 1 FROM abuse_events WHERE guest=? AND network<>? LIMIT 1', viewerId, network)
-      .toArray().length > 0
-  if (collision)
-    sql.exec('UPDATE abuse_events SET ambiguous=1 WHERE guest=? AND ambiguous=0', viewerId)
-  sql.exec(
-    'INSERT INTO abuse_events(ts,network,guest,kind,ambiguous) VALUES(?,?,?,?,?)',
-    now,
-    network,
-    viewerId,
-    kind,
-    Number(collision),
-  )
-  sql.exec(
-    'DELETE FROM abuse_events WHERE id <= (SELECT MAX(id) FROM abuse_events) - ?',
-    MAX_EVENTS,
-  )
+  sql.exec('INSERT OR REPLACE INTO guest_bans VALUES(?,?)',guest,now+HOUR)
+  if (record) restrict(sql,record.network,now+HOUR)
   return true
-}
-
-// Browser IDs can rotate. Count rejected requests per network and present
-// one recent ID per network to Bob. Reject an ambiguous ID even if just one
-// of the networks involved would have crossed the abuse threshold.
-function candidates(sql, now) {
-  expire(sql, now)
-  return sql
-    .exec(
-      `
-    WITH totals AS (
-      SELECT network, MAX(id) AS latest, SUM(kind='slur') AS slurs, SUM(kind='repeat') AS repeats
-      FROM abuse_events WHERE ts<=? GROUP BY network HAVING slurs>=2 OR repeats>=4
-    )
-    SELECT e.guest AS guestId,t.network,t.slurs,t.repeats FROM totals t
-    JOIN abuse_events e ON e.id=t.latest
-    WHERE e.ambiguous=0 AND NOT EXISTS(SELECT 1 FROM network_bans b WHERE b.network=t.network)
-    ORDER BY t.latest DESC`,
-      now,
-    )
-    .toArray()
-}
-
-export function eligibleBans(sql, now = Date.now()) {
-  return candidates(sql, now).map(({ guestId, slurs, repeats }) => ({ guestId, slurs, repeats }))
-}
-
-export function applyBan(sql, guestId, now = Date.now()) {
-  if (!validGuest(guestId)) return false
-  const target = candidates(sql, now).find((row) => row.guestId === guestId)
-  if (!target) return false
-  return (
-    sql
-      .exec(
-        `INSERT INTO network_bans(network,expires)
-    SELECT ?,? WHERE (SELECT COUNT(*) FROM network_bans) < ?
-    ON CONFLICT(network) DO NOTHING RETURNING 1`,
-        target.network,
-        now + DURATION,
-        MAX_BANS,
-      )
-      .toArray().length === 1
-  )
 }

@@ -36,6 +36,15 @@ function answerBody(value, html) {
     body.className = 'markdown'
     // Only the room's server-rendered Markdown goes into this field.
     body.innerHTML = html
+    for (const block of body.querySelectorAll?.('pre.bob-scene') || []) {
+      const drawing = archivedDrawing({reply:block.textContent})
+      if (!drawing) continue
+      const figure = document.createElement('figure')
+      const caption = document.createElement('figcaption')
+      caption.textContent = drawing.caption
+      figure.append(drawing.canvas, caption)
+      block.replaceWith(figure)
+    }
     return body
   }
   return document.createTextNode(value)
@@ -55,8 +64,10 @@ function toolList(calls) {
   list.className = 'tools'
   const summary = document.createElement('summary')
   const last = calls.at(-1)
-  const label = (call) => toolLabels.get(call.kind) || 'Tool call'
-  const status = (call) => toolStates.get(call.status) || 'Called'
+  const label = (call) => call.kind === 'ban_ip' && call.guestId
+    ? 'ban_ip · Guest #' + call.guestId : toolLabels.get(call.kind) || 'Tool call'
+  const status = (call) => call.kind === 'ban_ip' && call.status === 'completed'
+    ? 'Banned for 1 hour' : toolStates.get(call.status) || 'Called'
   summary.textContent = calls.length === 1 ? label(last) + ' · ' + status(last) :
     calls.length + ' tool calls · ' + label(last) + ' · ' + status(last)
   list.append(summary)
@@ -66,6 +77,12 @@ function toolList(calls) {
     state.textContent = status(call)
     row.append(document.createTextNode(label(call)), state)
     list.append(row)
+    if (call.output) {
+      const result = document.createElement('pre')
+      result.textContent = call.output
+      list.append(result)
+    }
+    if (call.kind === 'ban_ip' && calls.length > 1) list.open = true
   }
   return list
 }
@@ -116,6 +133,59 @@ function card(role, label, value, turn) {
   article.append(role === 'bob' ? answerBody(value, turn.replyHtml) : document.createTextNode(value))
   return article
 }
+// Older replies may contain a complete scene instead of a PNG. Parse data
+// only and keep the original reply intact in the archive.
+function archivedDrawing(turn) {
+  if (turn.images || !turn.reply?.includes('"shapes"')) return
+  try {
+    const source = turn.reply.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
+    const scene = JSON.parse(source)
+    if (!Array.isArray(scene.shapes) || !scene.shapes.length || scene.shapes.length > 64) return
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 512
+    const ctx = canvas.getContext('2d')
+    const color = value => {
+      if (typeof value !== 'string' || !/^#?(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(value))
+        throw Error()
+      return '#' + value.replace(/^#/, '')
+    }
+    ctx.fillStyle = color(scene.background || '#fff')
+    ctx.fillRect(0,0,512,512)
+    for (const [type,...args] of scene.shapes) {
+      const fill = color(args.pop())
+      if (!args.every(v => Number.isFinite(v) && Math.abs(v) <= 1024)) return
+      const [x,y,a,b,d=0,n,angle=0] = args
+      const rad = Math.PI / 180
+      ctx.beginPath()
+      ctx.fillStyle = ctx.strokeStyle = fill
+      if (type === 'circle' && args.length === 3) ctx.arc(x,y,a,0,2*Math.PI)
+      else if (type === 'ellipse' && [4,5].includes(args.length)) ctx.ellipse(x,y,a,b,d*rad,0,2*Math.PI)
+      else if (type === 'rect' && args.length === 4) ctx.rect(x,y,a,b)
+      else if (type === 'line' && args.length === 5 && d > 0 && d <= 80) {
+        ctx.lineWidth = d
+        ctx.lineCap = 'round'
+        ctx.moveTo(x,y)
+        ctx.lineTo(a,b)
+        ctx.stroke()
+        continue
+      } else if (type === 'ring' && Number.isInteger(n) && n >= 2 && n <= 32) {
+        for (let i=0;i<n;i++) {
+          const r = (angle + i*360/n)*rad
+          ctx.beginPath()
+          ctx.ellipse(x+a*Math.cos(r),y+a*Math.sin(r),b,d,r,0,2*Math.PI)
+          ctx.fill()
+        }
+        continue
+      } else return
+      ctx.fill()
+    }
+    const caption = typeof scene.caption === 'string' ? scene.caption : 'Drawing by Bob'
+    canvas.setAttribute('role','img')
+    canvas.setAttribute('aria-label', caption)
+    return {caption,canvas}
+  } catch {}
+}
+
 function reply(turn, guest) {
   if (turn.status === 'grouped') return null
   if (turn.status === 'queued' || turn.status === 'submitted') {
@@ -130,7 +200,13 @@ function reply(turn, guest) {
   }
   if (turn.status === 'failed')
     return card('failed', 'Bob couldn’t reply', 'Please try again.')
-  const node = card('bob', 'Bob', turn.reply, turn)
+  const drawing = archivedDrawing(turn)
+  if (drawing) {
+    const rendered = card('bob', 'Bob', drawing.caption, {calls:turn.calls})
+    rendered.append(drawing.canvas)
+    return rendered
+  }
+  const node = card('bob', turn.interrupted ? 'Bob · Interrupted' : 'Bob', turn.reply, turn)
   for (let i = 0; i < turn.images; i++) {
     const img = document.createElement('img')
     img.alt = 'Drawing by Bob ' + (i + 1)

@@ -1,5 +1,8 @@
 export const MAX_PROMPT = 1600
-export const MAX_REPLY = 12000
+// Preserve Bob's exact text. Guest input has its own normalization below.
+export function replyText(text) {
+  return typeof text === 'string' && text.trim() ? text : ''
+}
 
 export function visible(text, max) {
   if (typeof text !== 'string' || text.length > max) return ''
@@ -41,7 +44,7 @@ export function recent(messages) {
     const n = item.prompt.length + item.reply.length
     if (left < n) break
     left -= n
-    turns.unshift({ prompt: item.prompt, reply: item.reply })
+    turns.unshift({ prompt: item.prompt, ...(item.guest ? { guest: item.guest } : {}), reply: item.reply })
   }
   return turns
 }

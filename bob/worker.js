@@ -1,7 +1,6 @@
 import { attachActivity } from './activity.js'
 import { identity } from './identity.js'
 import { submit } from './submit.js'
-import { hasSlur } from './slurs.js'
 import { publicTurn } from './moderation.js'
 import { initRoom, wakePending, dispatchBatch } from './queue.js'
 import { cursorFor, historyPage } from './history.js'
@@ -57,8 +56,6 @@ export class PublicRoom extends DurableObject {
     return historyPage(this.sql, cursor)
   }
   image(id, slot) {
-    const row = this.sql.exec('SELECT prompt FROM turns WHERE id=?', id).toArray()[0]
-    if (!row || hasSlur(row.prompt)) return null
     return (
       this.sql.exec('SELECT png FROM artwork WHERE turn=? AND slot=?', id, slot).toArray()[0]
         ?.png ?? null

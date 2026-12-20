@@ -302,6 +302,7 @@ article b {
 article.failed {
   color: #8a422a;
 }
+article.bob canvas,
 article.bob img {
   display: block;
   max-width: 100%;
@@ -419,3 +420,19 @@ article.bob img {
 .tools + .progress {
   margin-top: 0;
 }
+
+.tools pre {
+  margin: 0 0 5px;
+  padding: 10px 12px;
+  max-height: 16em;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #22382b;
+  background: #e5efe6;
+  font: 12px/1.5 ui-monospace, monospace;
+}
+.tools summary { overflow-wrap: anywhere; }
+
+.markdown figure { margin: 1em 0; }
+.markdown figcaption { color: #395642; font-size: .95em; }

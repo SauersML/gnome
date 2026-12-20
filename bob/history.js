@@ -19,12 +19,12 @@ export function historyPage(sql, { before, after } = {}) {
   const rows =
     after !== undefined
       ? sql.exec(
-          'SELECT id,prompt,reply,status,images,guestId,calls FROM turns WHERE id > ? ORDER BY id ASC LIMIT ?',
+          'SELECT id,prompt,reply,status,images,guestId,calls,interrupted FROM turns WHERE id > ? ORDER BY id ASC LIMIT ?',
           after,
           pageSize + 1,
         )
       : sql.exec(
-          'SELECT id,prompt,reply,status,images,guestId,calls FROM turns WHERE id < ? ORDER BY id DESC LIMIT ?',
+          'SELECT id,prompt,reply,status,images,guestId,calls,interrupted FROM turns WHERE id < ? ORDER BY id DESC LIMIT ?',
           before ?? Number.MAX_SAFE_INTEGER,
           pageSize + 1,
         )

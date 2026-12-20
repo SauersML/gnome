@@ -246,6 +246,9 @@ test('blocked messages never reach inference or consume a rate reservation', (t)
   assert.equal(enqueue(sql, 'what the hell', 'z', {}, 3).status, 202)
   const task = takeNext(sql)
   assert.equal(task.prompt, 'what the hell')
-  assert.deepEqual(task.history, [{ prompt: 'Hi', reply: 'Welcome' }])
+  assert.deepEqual(task.history, [
+    { prompt: 'Hi', reply: 'Welcome' },
+    { prompt: '[Guest message hidden]', reply: 'old reply' },
+  ])
   assert.equal(historyPage(sql).turns.length, 4)
 })

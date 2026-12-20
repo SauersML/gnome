@@ -1,15 +1,15 @@
-import { hasSlur, redactSlurs } from './slurs.js'
+import { hasSlur } from './slurs.js'
 
-// Keep the ID so polling and pagination can move past a hidden post. Never
-// serialize its content, including a reply that may quote the original.
+// Guest filtering never changes Bob's answer or its attachments.
 export function publicTurn(turn) {
-  if (hasSlur(turn.prompt))
-    return { id: turn.id, status: 'hidden', prompt: '', reply: '', images: 0 }
-  return { ...turn, reply: redactSlurs(turn.reply || '') }
+  if (!hasSlur(turn.prompt)) return turn
+  if (turn.reply || turn.images)
+    return { ...turn, status: 'done', prompt: '[Guest message hidden]' }
+  return { id: turn.id, status: 'hidden', prompt: '', reply: '', images: 0 }
 }
 
 export function contextTurns(turns) {
-  return turns
-    .filter((t) => !hasSlur(t.prompt))
-    .map((t) => ({ prompt: t.prompt, reply: redactSlurs(t.reply) }))
+  return turns.map(publicTurn)
+    .filter(t => t.status !== 'hidden')
+    .map(t => ({ prompt: t.prompt, ...(t.guestId ? { guest: t.guestId } : {}), reply: t.reply }))
 }

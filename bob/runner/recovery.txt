@@ -1,0 +1,17 @@
+async function recoverReply(attempt, state, hasFiles) {
+  for (let i = 0; i < 2; i++) {
+    state.attempts = i + 1
+    try {
+      await attempt(i)
+      if (state.text.trim()) return state.text
+    } catch {
+      if (state.text.trim()) {
+        state.interrupted = true
+        return state.text
+      }
+    }
+    // Do not repeat any tool, permission request or file-producing turn.
+    if (state.usedTool || hasFiles()) break
+  }
+  return ''
+}

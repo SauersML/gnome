@@ -40,29 +40,30 @@ function storage(sql) {
   return { sql, transactionSync: fn => fn(), async setAlarm(){}, async deleteAlarm(){} }
 }
 
-test('one ordinary chat reply can use ban_ip for eligible guests only', async (t) => {
+test('one ordinary chat reply can use ban_ip for an ordinary guest without any prior rejections', async (t) => {
   const sql = setup(t)
   const now = Date.now()
-  for (let i = 0; i < 2; i++) assert.equal(submit(sql, 'n1gg3r', guest, {}).status, 422)
+
   let calls = 0
   const runner = {
     async turn(prompt, history, options) {
       calls++
       assert.equal(prompt, 'hello')
       assert.deepEqual(history, [])
-      assert.deepEqual(options.candidates, [{guestId: guest.viewerId, slurs: 2, repeats: 0}])
+      assert.equal(options.speaker, guest.viewerId)
+      assert.deepEqual(Object.keys(options).sort(), ['speaker','turnId'])
       assert.ok(!JSON.stringify(options).includes(guest.network))
-      return { reply: 'Hi!', bans: [guest.viewerId, other.viewerId, guest.viewerId] }
+      return { reply: 'Hi!', bans: [guest.viewerId, guest.viewerId] }
     },
   }
   await dispatchBatch(storage(sql), runner)
   assert.equal(calls,0)
-  submit(sql, 'hello', other, {})
+  submit(sql, 'hello', guest, {})
   await dispatchBatch(storage(sql), runner)
   assert.equal(calls,1)
   const row = historyPage(sql).turns[0]
   assert.equal(row.reply,'Hi!')
-  assert.deepEqual(row.calls,[{kind:'ban_ip',status:'completed'}])
+  assert.deepEqual(row.calls,[{kind:'ban_ip',status:'completed',guestId: guest.viewerId}])
   assert.equal(submit(sql, 'hello', { ...guest, viewerId: 'FF112233' }, {}).status, 403)
   assert.equal(submit(sql, 'hi', other, {}).status, 202)
   assert.equal(submit(sql, 'hello', guest, {}, now + 3700000).status, 202)

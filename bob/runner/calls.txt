@@ -1,5 +1,13 @@
-// Keep ACP identifiers inside the guest. Only fixed categories and states
-// can leave the runner, even when a tool's title contains a full command.
+// Collect only text results, never arguments, tool titles or internal thoughts.
+function toolResult(u) {
+  const parts = Array.isArray(u.content) ? u.content.slice(0, 12) : []
+  const text = parts.filter(part => part?.type === 'content' && part.content?.type === 'text')
+    .map(part => part.content.text).filter(t => typeof t === 'string').join('\n')
+  const raw = u.rawOutput
+  if (text) return text
+  if (typeof raw === 'string') return raw
+  return [raw?.stdout, raw?.stderr, raw?.output].filter(v => typeof v === 'string').join('\n')
+}
 function callLog() {
   const calls = new Map()
   const kinds = new Set(['read', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch', 'other'])
@@ -11,14 +19,26 @@ function callLog() {
       if (typeof id !== 'string' || id.length > 256) return
       const prev = calls.get(id)
       if (!prev && (u.sessionUpdate !== 'tool_call' || calls.size >= 32)) return
+      const kind = kinds.has(u.kind) ? u.kind : prev?.kind || 'other'
+      const output = u.sessionUpdate === 'tool_call_update' && kind !== 'think'
+        ? toolResult(u).slice(0, 1800) : ''
       calls.set(id, {
-        kind: kinds.has(u.kind) ? u.kind : prev?.kind || 'other',
+        kind,
+        output: output || prev?.output || '',
         status: states.has(u.status) ? u.status : prev?.status || 'called',
       })
     },
     drawing() {
       if (calls.size < 32) calls.set(Symbol(), { kind: 'draw', status: 'completed' })
     },
-    list: () => Array.from(calls.values()),
+    list: () => {
+      let left = 5000
+      return Array.from(calls.values(), ({ kind, status, output }) => {
+        const text = output?.slice(0, left)
+        if (!text) return {kind, status}
+        left -= text.length
+        return {kind, status, output: text}
+      })
+    },
   }
 }

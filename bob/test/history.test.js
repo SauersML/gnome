@@ -7,7 +7,7 @@ test('archive reaches the first message even during new arrivals', (t) => {
   const db = new DatabaseSync(':memory:')
   t.after(() => db.close())
   db.exec(
-    'CREATE TABLE turns(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, prompt TEXT, reply TEXT, status TEXT, images INTEGER, guestId TEXT, calls TEXT)',
+    'CREATE TABLE turns(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, prompt TEXT, reply TEXT, status TEXT, images INTEGER, guestId TEXT, calls TEXT, interrupted INTEGER)',
   )
   const sql = { exec: (query, ...params) => ({ toArray: () => db.prepare(query).all(...params) }) }
   const insert = db.prepare("INSERT INTO turns(ts,prompt,reply) VALUES(123,'hi','hello')")

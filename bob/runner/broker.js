@@ -1,4 +1,5 @@
 import { publicCalls } from '../activity.js'
+import recovery from './recovery.txt'
 import ban from './ban.txt'
 import calls from './calls.txt'
 import { imageHint } from './prompt.js'
@@ -10,10 +11,10 @@ import binary from './assemblome.bin'
 import draw from './draw.txt'
 import fileHelpers from './files.txt'
 import { pngBytes, snapshot } from './artifacts.js'
-import { readJSON, visible, MAX_REPLY, MAX_PROMPT } from '../room.js'
+import { readJSON, visible, replyText, MAX_PROMPT } from '../room.js'
 import { endpoints, destination, active } from './policy.js'
 
-const BUILD = 'home-3'
+const BUILD = 'home-5'
 const entry =
   'const BUILD=' +
   JSON.stringify(BUILD) +
@@ -24,6 +25,7 @@ const entry =
   'const DRAW_SOURCE=' +
   JSON.stringify(draw) +
   ';\n' +
+  recovery + '\n' +
   calls + '\n' +
   fileHelpers +
   '\n' +
@@ -132,7 +134,7 @@ export class BobBox extends DurableObject {
   }
   async health() {
     const meta = await this.ctx.storage.get('last-success')
-    return { build: BUILD, running: this.ctx.container.running, busy: Boolean(this.lease), meta }
+    return { build: BUILD, running: this.ctx.container.running, busy: Boolean(this.lease), apologyTurn: await this.ctx.storage.get('bob-apology-sent'), lastFailure: await this.ctx.storage.get('last-failure'), meta }
   }
   async ensureReady() {
     const c = this.ctx.container
@@ -156,13 +158,13 @@ export class BobBox extends DurableObject {
     try {
       const port = this.ctx.container.getTcpPort(8080)
       const response = await port.fetch('http://box/activity', { signal: AbortSignal.timeout(600) })
-      const data = await readJSON(response, 4096)
+      const data = await readJSON(response, 40000)
       if (lease === this.lease && data.id === lease.turnId)
-        lease.latest = { id: lease.turnId, calls: publicCalls(data.calls) }
+        lease.latest = { id: lease.turnId, calls: publicCalls(data.calls, false, lease.alias) }
     } catch {}
     return lease === this.lease ? lease.latest ?? null : null
   }
-  async run(prompt, history, warmOnly = false, { turnId = null, candidates = [] } = {}) {
+  async run(prompt, history, warmOnly = false, { turnId = null, speaker = null } = {}) {
     if (this.lease && !warmOnly) await this.lease.finished
     if (this.lease) throw Error('Busy')
     let release
@@ -180,6 +182,8 @@ export class BobBox extends DurableObject {
       until: Date.now() + 120000,
       budget: { install: 0, house: 0, chat: 16, info: 8 },
     }
+    const started = Date.now()
+    let phase = 'startup'
     try {
       if (!cold) {
         const prior = await container
@@ -226,12 +230,14 @@ export class BobBox extends DurableObject {
       if (warmOnly) return true
       const files = await this.ctx.storage.get('workspace')
       const log = await this.ctx.storage.get('home-v1')
+      const apology = !(await this.ctx.storage.get('bob-apology-sent'))
       const lease = {
         token: alias,
         refreshToken: '',
         userId: 'public-room',
         expiresAt: Math.floor(Date.now() / 1000) + 180,
       }
+      phase = 'request'
       const r = await container.getTcpPort(8080).fetch('http://box/turn', {
         method: 'POST',
         body: JSON.stringify({
@@ -241,16 +247,18 @@ export class BobBox extends DurableObject {
           lease,
           files,
           log,
-          candidates,
+          speaker,
+          apology,
           hint: imageHint(prompt, history),
         }),
         signal: AbortSignal.timeout(90000),
       })
-      const result = await readJSON(r, 3900000)
+      const result = await readJSON(r, 5200000)
+      phase = result.stage === 'empty' ? 'empty' : 'response'
       const images = Array.isArray(result.images)
         ? result.images.slice(0, 2).map(pngBytes).filter(Boolean)
         : []
-      const reply = visible(result.reply, MAX_REPLY)
+      const reply = replyText(result.reply)
       if (
         !['done', 'empty'].includes(result.stage) ||
         (!reply && !images.length) ||
@@ -263,16 +271,22 @@ export class BobBox extends DurableObject {
         seen: result.seen,
         logSize: result.homeLog?.length,
         tools: result.tools,
+        attempts: result.attempts,
       }
-      const calls = publicCalls(result.calls, true)
-      const bans = candidates.filter((c) => Array.isArray(result.bans) && result.bans.includes(c.guestId))
-        .map((c) => c.guestId)
-      if (typeof result.homeLog === 'string' && result.homeLog.length <= 500000)
-        await this.ctx.storage.put('home-v1', result.homeLog)
+      const calls = publicCalls(result.calls, true, alias)
+      const bans = Array.isArray(result.bans)
+        ? result.bans.filter(id => typeof id === 'string' && /^[0-9A-F]{8}$/.test(id)).slice(0, 256)
+        : []
+      if (apology) await this.ctx.storage.put('bob-apology-sent', turnId || true)
+      if (typeof result.homeLog === 'string' && result.homeLog.length <= 1400000)
+        await this.ctx.storage.put('home-v1', result.homeLog).catch(() => { meta.checkpointFailed = true })
       await this.ctx.storage.put('last-success', { ...meta, ts: Date.now(), images: images.length })
       const saved = snapshot(result.files)
       if (saved) await this.ctx.storage.put('workspace', saved)
-      return { reply, images, calls, bans }
+      return { reply, images, calls, bans, interrupted: result.interrupted === true }
+    } catch (error) {
+      if (turnId) await this.ctx.storage.put('last-failure', { turnId, phase, elapsed: Date.now() - started })
+      throw error
     } finally {
       this.lease = null
       release()

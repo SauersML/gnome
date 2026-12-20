@@ -22,7 +22,8 @@ module.exports = function canvas(w, h, bg = '#ffffff') {
     if (x < 0 || x >= w || y < 0 || y >= h) return
     const p = y * stride + x * 3 + 1
     const color = rgb(c)
-    for (let i = 0; i < 3; i++) pixels[p + i] = color[i]
+    const alpha = (color[3] ?? 255) / 255
+    for (let i = 0; i < 3; i++) pixels[p + i] = Math.round(color[i] * alpha + pixels[p + i] * (1 - alpha))
   }
   function rect(x, y, width, height, c) {
     const color = Array.from(rgb(c))
@@ -79,13 +80,13 @@ module.exports = function canvas(w, h, bg = '#ffffff') {
 function color(value) {
   if (
     Array.isArray(value) &&
-    value.length === 3 &&
+    (value.length === 3 || value.length === 4) &&
     value.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)
   )
     return value
-  if (typeof value !== 'string' || !/^#?(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(value)) return null
+  if (typeof value !== 'string' || !/^#?(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(value)) return null
   let hex = value.replace(/^#/, '')
-  if (hex.length === 3) hex = hex.replace(/./g, (c) => c + c)
+  if (hex.length <= 4) hex = hex.replace(/./g, (c) => c + c)
   return Array.from(Buffer.from(hex, 'hex'))
 }
 

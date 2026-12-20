@@ -64,15 +64,17 @@ async function viaHome(request, temp) {
           history.at(-1 - i).prompt === previous.at(-1 - i).prompt &&
           history.at(-1 - i).reply === previous.at(-1 - i).reply
         ) {
-          history[history.length - 1 - i] = previous.at(-1 - i)
+          Object.assign(history.at(-1 - i), previous.at(-1 - i))
           i++
         }
       }
     }
     seen = previous.length
     result = turn({ ...request, history }, temp).then((text) => {
-      if (request.hint) {
-        const scene = require('/opt/draw.cjs').scene(text)
+      // Mixed replies stay intact. The browser renders each scene in place.
+      const body = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
+      if (body.startsWith('{') && body.endsWith('}') && body.includes('"shapes"')) {
+        const scene = require('/opt/draw.cjs').scene(body)
         if (scene) {
           fs.writeFileSync(temp + '/images/drawing.png', scene.png, { flag: 'wx' })
           request.activity.drawing()

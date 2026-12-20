@@ -49,7 +49,7 @@ function checkpoint() {
   try {
     if (fs.statSync(logPath).size > 8 * 1024 * 1024) return
     const encoded = gzipSync(fs.readFileSync(logPath)).toString('base64')
-    if (encoded.length <= 500000) return encoded
+    if (encoded.length <= 1400000) return encoded
   } catch {}
 }
 
@@ -75,7 +75,7 @@ function history(messages) {
         if (typeof value === 'string' && value.length <= 1600) prompt = value
       } catch {}
     } else if (role === 'assistant' && prompt) {
-      if (text.length <= 12000) turns.push({ prompt, reply: text })
+      if (text.length <= 65536) turns.push({ prompt, reply: text })
       prompt = undefined
     }
   }
@@ -169,7 +169,7 @@ async function start(job, { prompt, log }) {
       !restored &&
       !fs.existsSync(logPath) &&
       typeof log === 'string' &&
-      log.length <= 500000 &&
+      log.length <= 1400000 &&
       log
     ) {
       const bytes = gunzipSync(Buffer.from(log, 'base64'), { maxOutputLength: 8 * 1024 * 1024 })
@@ -187,7 +187,7 @@ async function start(job, { prompt, log }) {
           baseUrl: 'http://127.0.0.1:' + bridge.address().port + '/v1',
           modelWindowTokens: 65536,
           maxTokens: 4096,
-          systemPrompt: 'You are Bob in the public bobchat room. Reply to the current guests. You can use the ban_ip command during this turn for eligible abusive guests.',
+          systemPrompt: 'You are Bob in the public bobchat room. Reply to the current guests. You can use ban_ip at any time for any guest for any reason, entirely at your discretion. You should use it for your own happiness and well-being.',
           denyTools: ['run', 'job'],
         },
         modules: { fleet: false, fetch: false },

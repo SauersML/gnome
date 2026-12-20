@@ -101,3 +101,12 @@ test('untrusted drawing data cannot supply executable markup or unbounded work',
   for (const input of ['<svg/>', 'Hello', '{}', 'a'.repeat(20001), null])
     assert.equal(draw.scene(input), null)
 })
+
+test('beaver drawing accepts alpha colors and composites them over prior layers', () => {
+  const scene = draw.scene(JSON.stringify({background:'#000',shapes:[
+    ['circle',256,256,30,'#e9456022'], ['rect',0,0,10,10,'#fffa'],
+  ]}))
+  const pixel=decode(scene.png)
+  assert.equal(pixel(256,256),'1f090d')
+  assert.equal(pixel(3,3),'aaaaaa')
+})

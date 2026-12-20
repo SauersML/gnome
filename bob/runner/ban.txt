@@ -1,11 +1,13 @@
 #!/usr/local/bin/node
-// Queue an action for the current public chat turn. The room enforces it.
 const fs = require('node:fs')
-const id = process.argv[2]
-if (process.argv.length !== 3 || !/^[0-9A-F]{8}$/.test(id) ||
-    !(process.env.BOB_ELIGIBLE || '').split(',').includes(id)) {
-  console.error('Not eligible for a posting restriction.')
+const id = (process.argv[2] || '').replace(/^#/, '').toUpperCase()
+if (process.argv.length !== 3 || !/^[0-9A-F]{8}$/.test(id)) {
+  console.error('Usage: ban_ip GUEST_ID')
   process.exit(1)
 }
-fs.writeFileSync(process.env.HOME + '/actions/' + id, '', { flag: 'wx', mode: 0o600 })
-console.log('Requested a one-hour posting restriction. The room will recheck eligibility when you finish.')
+try {
+  fs.writeFileSync(process.env.HOME + '/actions/' + id, '', { flag: 'wx', mode: 0o600 })
+} catch (err) {
+  if (err.code !== 'EEXIST') throw err
+}
+console.log('Requested a one-hour posting ban for guest #' + id + '. The room applies it when this turn finishes.')

@@ -409,3 +409,22 @@ test('live tool calls stay attached to their batch when more guests post', async
   assert.equal(answer.children[1].children[0].textContent,'Run command · Done')
   assert.equal(answer.children[2].text,'hello')
 })
+test('a guest sees a ban and a plain text result in a shared reply',async()=>{
+  const t={id:3,status:'done',prompt:'hi',reply:'ok',calls:[
+    {kind:'execute',status:'completed',output:'<img src=x>'},
+    {kind:'ban_ip',guestId:'1234ABCD',status:'completed'}]}
+  const {ids}=setup({online:true,turns:[t]})
+  await flush()
+  const list=ids.thread.children[1].children[1]
+  assert.equal(list.open,true)
+  assert.match(list.children[0].textContent,/Guest #1234ABCD · Banned for 1 hour/)
+  assert.equal(list.children[2].textContent,'<img src=x>')
+})
+test('multiple bare and fenced scenes keep surrounding answers in order',()=>{
+  const scene = (caption) => JSON.stringify({caption,background:'#123456',shapes:[['circle',3,4,5,'#00000000']]})
+  const reply = 'First!\n'+scene('pie {a}')+'\n**Between**\n\n```json\n'+scene('hat <script>')+'\n```\n\nLast!'
+  const result = formatReply({reply,status:'done'})
+  assert.equal(result.reply, reply)
+  assert.match(result.replyHtml,/First!.*bob-scene.*pie.*<strong>Between<\/strong>.*bob-scene.*hat &lt;script&gt;.*Last!/s)
+  assert.doesNotMatch(result.replyHtml,/```|<script>/)
+})

@@ -29,20 +29,57 @@ test('bounded ACP updates expose no raw tool data and cannot jump batches', () =
 test('single home runner script compiles and has one home launch', () => {
   const bridge = source('home-bridge')
   assert.equal(bridge.match(/= launchHome\(/g).length, 1)
-  new Script([source('calls'),source('files'),source('start').replace('// HOME_BRIDGE',()=>bridge)].join('\n'))
+  new Script([source('recovery'),source('calls'),source('files'),source('start').replace('// HOME_BRIDGE',()=>bridge)].join('\n'))
   new Script(source('house'))
 })
 
-test('shell tool emits only an eligible guest ID in its turn directory', t => {
+test('shell tool emits any guest ID in its turn directory', t => {
   const home = mkdtempSync(join(tmpdir(), 'bob-action-'))
   t.after(()=>rmSync(home,{recursive:true,force:true}))
   mkdirSync(join(home,'actions'))
   const command = join(home, 'ban_ip')
   writeFileSync(command, source('ban'))
   const run = id => spawnSync(process.execPath, [command,id],
-    {env:{HOME:home,BOB_ELIGIBLE:'1234AABB'}}).status
-  assert.equal(run('ABCDEF12'),1)
+    {env:{HOME:home}}).status
+  assert.equal(run('ABCDEF12'),0)
   assert.equal(run('../1234AABB'),1)
   assert.equal(run('1234AABB'),0)
-  assert.deepEqual(readdirSync(join(home,'actions')),['1234AABB'])
+  assert.deepEqual(readdirSync(join(home,'actions')).sort(),['1234AABB','ABCDEF12'])
+})
+
+const recover=runInNewContext(source('recovery')+'\nrecoverReply')
+test('retry empty chat once without repeating any side effects',async()=>{
+  for(const mode of ['empty','error','tools','files']){
+    const state={text:''}
+    const result=await recover(async i=>{
+      if(i)state.text='recovered'
+      else if(mode==='error')throw Error('stopped')
+      else if(mode==='tools')state.usedTool=true
+    },state,()=>mode==='files')
+    const safe=mode==='empty'||mode==='error'
+    assert.equal(state.attempts,safe?2:1)
+    assert.equal(result,safe?'recovered':'')
+  }
+})
+test('partial and oversized answers remain readable without running again',async()=>{
+  const partial={text:'hello'}
+  assert.equal(await recover(async()=>{throw Error()},partial,()=>false),'hello')
+  assert.equal(partial.interrupted,true)
+  assert.equal(partial.attempts,1)
+  const long=await recover(async()=>{}, {text:'x'.repeat(25000)},()=>false)
+  assert.equal(long,'x'.repeat(25000))
+})
+test('public tool output keeps useful text, hides common secrets and limits size',()=>{
+  const call=output=>publicCalls([{kind:'execute',status:'completed',output}],true,'private-alias')[0].output
+  assert.equal(call('42\n'),'42')
+  assert.equal(call('token=1234'),'[Sensitive output hidden]')
+  assert.equal(call('private-alias'),undefined)
+  assert.equal(call('response from 192.0.2.4'),'response from [address]')
+  assert.ok(call('abc '.repeat(5000)).length<=1800)
+  assert.equal(publicCalls([{kind:'think',output:'private'}])[0].output,undefined)
+  const log=runInNewContext(source('calls')+'\ncallLog()')
+  log.update({sessionUpdate:'tool_call',toolCallId:'one',kind:'execute'})
+  log.update({sessionUpdate:'tool_call_update',toolCallId:'one',status:'completed',content:[
+    {type:'content',content:{type:'text',text:'42'}}]})
+  assert.equal(log.list()[0].output,'42')
 })
