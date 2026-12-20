@@ -1,0 +1,103 @@
+const element = (id) => document.getElementById(id)
+const form = document.querySelector('form'),
+  input = element('prompt'),
+  button = form.querySelector('button')
+let online = false,
+  sending = false,
+  busy = false,
+  latest = 0,
+  error = ''
+function update() {
+  element('count').textContent = input.value.length + ' / 1,600'
+  button.disabled = !online || sending || busy || !input.value.trim()
+  element('state').textContent = online ? (busy || sending ? 'Thinking' : 'Online') : 'Offline'
+  element('state').classList.toggle('online', online)
+  element('notice').textContent =
+    error ||
+    (!online
+      ? 'Bob is offline. Your draft stays in this tab.'
+      : sending || busy
+        ? 'Bob is working on a reply…'
+        : '')
+}
+function render(room) {
+  online = room.online
+  busy = room.busy
+  update()
+  if (!room.turns.length || room.turns.at(-1).id <= latest) return
+  latest = room.turns.at(-1).id
+  const nearEnd = document.documentElement.scrollHeight - scrollY - innerHeight < 180
+  element('empty').hidden = true
+  element('thread').replaceChildren()
+  for (const turn of room.turns) {
+    for (const [role, label, content] of [
+      ['user', 'Guest', turn.prompt],
+      ['bob', 'Bob', turn.reply],
+    ]) {
+      const card = document.createElement('article'),
+        title = document.createElement('b')
+      card.className = role
+      title.textContent =
+        label +
+        ' · ' +
+        new Date(turn.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      card.append(title, document.createTextNode(content))
+      element('thread').append(card)
+    }
+  }
+  if (nearEnd || sending) window.scrollTo(0, document.body.scrollHeight)
+}
+async function sync() {
+  if (sending || document.hidden) return
+  try {
+    const response = await fetch('/bob/room', {
+      credentials: 'omit',
+      signal: AbortSignal.timeout(8000),
+    })
+    if (!response.ok) throw Error()
+    const room = await response.json()
+    if (!sending) render(room)
+  } catch {
+    online = false
+    update()
+  }
+}
+form.addEventListener('submit', async (e) => {
+  e.preventDefault()
+  if (button.disabled) return
+  const prompt = input.value
+  sending = true
+  error = ''
+  update()
+  try {
+    const response = await fetch('/bob/room', {
+      method: 'POST',
+      credentials: 'omit',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt }),
+    })
+    const room = await response.json()
+    if (response.ok) {
+      if (prompt === input.value) input.value = ''
+      render(room)
+    } else error = room.error
+  } catch {
+    error = 'Connection lost. Check the room before sending again.'
+  } finally {
+    sending = false
+    update()
+  }
+})
+input.addEventListener('input', () => {
+  error = ''
+  update()
+})
+input.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) {
+    e.preventDefault()
+    form.requestSubmit()
+  }
+})
+sync()
+document.addEventListener('visibilitychange', sync)
+setInterval(sync, 10000)

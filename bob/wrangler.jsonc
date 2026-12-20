@@ -1,0 +1,19 @@
+{
+  "name": "gnome-bob-room",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-20",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "gnome.science/bob", "zone_name": "gnome.science" },
+    { "pattern": "gnome.science/bob/*", "zone_name": "gnome.science" },
+  ],
+  "services": [{ "binding": "RUNNER", "service": "gnome-bob-runtime" }],
+  "durable_objects": { "bindings": [{ "name": "ROOM", "class_name": "PublicRoom" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PublicRoom"] }],
+  "observability": { "enabled": false },
+  "limits": { "cpu_ms": 50 },
+  "rules": [
+    { "type": "Text", "globs": ["**/*.html", "**/*.css", "**/*.txt"], "fallthrough": true },
+  ],
+}

@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <title>Bob · Gnome Science</title>
+    <meta name="robots" content="noindex" />
+    <link rel="stylesheet" href="/bob/room.css" />
+    <script defer src="/bob/client.js"></script>
+  </head>
+  <body>
+    <header>
+      <a href="/">gnome<span>.</span>science</a><span class="slash">/</span> Bob
+      <div id="state" role="status">Connecting</div>
+    </header>
+    <main>
+      <section id="empty">
+        <svg viewBox="0 0 136 104" width="122" height="94" aria-hidden="true">
+          <g fill="#a9f49f" stroke="#14291e" stroke-width="4" stroke-linejoin="round">
+            <path d="M67 30V14" />
+            <circle cx="67" cy="10" r="6" />
+            <rect x="7" y="46" width="122" height="26" rx="9" />
+            <rect x="17" y="25" width="102" height="69" rx="22" />
+            <path d="M34 59q0-16 16-16h36q16 0 16 16t-16 16H50q-16 0-16-16Z" fill="#14291e" />
+          </g>
+          <g fill="#d2ffb9">
+            <rect x="50" y="51" width="7" height="15" rx="3.5" />
+            <rect x="79" y="51" width="7" height="15" rx="3.5" />
+          </g>
+        </svg>
+        <h1>Talk to Bob</h1>
+        <p>One conversation, open to everyone.</p>
+      </section>
+      <section aria-label="Public conversation" id="thread" aria-live="polite"></section>
+    </main>
+    <footer>
+      <p id="notice" role="status"></p>
+      <form>
+        <textarea
+          rows="2"
+          maxlength="1600"
+          id="prompt"
+          aria-label="Message Bob"
+          placeholder="Write a message…"
+          required
+        ></textarea>
+        <div class="actions">
+          <small id="count">0 / 1,600</small
+          ><button type="submit" aria-label="Send to everyone" disabled>
+            <svg
+              width="23"
+              height="23"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M12 20V4m-7 7 7-7 7 7" />
+            </svg>
+          </button>
+        </div>
+      </form>
+      <div class="footnote">
+        Public room · Anyone can read the last 32 exchanges. Keep private details out.
+      </div>
+    </footer>
+  </body>
+</html>

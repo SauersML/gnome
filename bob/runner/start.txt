@@ -1,0 +1,154 @@
+const http = require('node:http'),
+  fs = require('node:fs'),
+  crypto = require('node:crypto'),
+  cp = require('node:child_process'),
+  readline = require('node:readline')
+const home = '/home/node',
+  cwd = home + '/work',
+  origin = 'https://api.us-east.bob.ibm.com'
+const settings = home + '/.bob/settings'
+const integrity =
+  'cVVYYIs2od5bETiXZJt9T0rru2eVXUS/8Jjv4Z+LlvHYq4o39hDrBuYAc+eZz+fMssdjXL4gqTdQk9nNq8Ie/A=='
+process.setgroups([])
+process.setgid(1000)
+process.setuid(1000)
+process.umask(0o077)
+for (const dir of [settings, cwd]) fs.mkdirSync(dir, { recursive: true })
+process.chdir(home)
+let stage = 'download',
+  used = false,
+  tools = 0
+const ready = install().catch(() => false)
+async function install() {
+  const res = await fetch('https://registry.npmjs.org/@ibm/bob/-/bob-2.1.0.tgz')
+  if (!res.ok) throw Error()
+  stage = 'digest'
+  const buf = Buffer.from(await res.arrayBuffer())
+  if (crypto.createHash('sha512').update(buf).digest('base64') !== integrity) throw Error()
+  stage = 'unpack'
+  cp.execFileSync('tar', ['xzf', '-'], { input: buf })
+  stage = 'ready'
+  return true
+}
+async function turn({ prompt, history, lease }) {
+  // A lease is a per-turn reference to the outbound broker, never an IBM credential.
+  fs.writeFileSync(
+    settings + '/auth-secrets.json',
+    JSON.stringify({
+      ['bob.auth.tokens-' + origin]: JSON.stringify(lease),
+    }),
+  )
+  fs.writeFileSync(settings + '/settings.json', JSON.stringify({ licenseConsent: true }))
+  stage = 'launch'
+  const child = cp.spawn(
+    process.execPath,
+    [
+      home + '/package/dist/bob.js',
+      'acp',
+      '--disable-mcp',
+      '--disable-subagents',
+      '--log-level',
+      'silent',
+    ],
+    {
+      cwd,
+      env: {
+        HOME: home,
+        PATH: '/usr/local/bin:/usr/bin:/bin',
+        NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS,
+      },
+      stdio: ['pipe', 'pipe', 'ignore'],
+    },
+  )
+  let next = 0,
+    text = '',
+    pending = new Map()
+  const send = (packet) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...packet }) + '\n')
+  function rpc(method, params) {
+    return new Promise((resolve, reject) => {
+      const id = ++next
+      pending.set(id, { resolve, reject })
+      send({ id, method, params })
+    })
+  }
+  child.on('exit', () => {
+    for (const p of pending.values()) p.reject(Error('stopped'))
+  })
+  child.stdin.on('error', () => {})
+  const lines = readline.createInterface({ input: child.stdout })
+  lines.on('line', (line) => {
+    let x
+    try {
+      x = JSON.parse(line)
+    } catch {
+      return
+    }
+    if (!x.method) {
+      const p = pending.get(x.id)
+      if (!p) return
+      pending.delete(x.id)
+      if (x.error) {
+        stage += '-' + Number(x.error.code)
+        p.reject(Error())
+      } else p.resolve(x.result)
+    } else if (x.method === 'session/update') {
+      const u = x.params.update
+      if (u.sessionUpdate === 'tool_call') tools++
+      if (u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text')
+        text += u.content.text
+      if (text.length > 20000) child.kill()
+    } else if (x.method === 'session/request_permission') {
+      const allow = x.params.options.find((o) => o.kind === 'allow_once')
+      send({
+        id: x.id,
+        result: {
+          outcome: allow
+            ? { outcome: 'selected', optionId: allow.optionId }
+            : { outcome: 'cancelled' },
+        },
+      })
+    } else if (x.id != null) send({ id: x.id, error: { code: -32601, message: 'Unavailable' } })
+  })
+  try {
+    stage = 'initialize'
+    await rpc('initialize', { protocolVersion: 1, clientCapabilities: {} })
+    stage = 'session'
+    const { sessionId } = await rpc('session/new', { cwd, mcpServers: [] })
+    stage = 'prompt'
+    const message = history.length
+      ? 'Previous exchanges in this public room, in JSON:\n' +
+        JSON.stringify(history) +
+        '\n\nCurrent message:\n' +
+        prompt
+      : prompt
+    await rpc('session/prompt', { sessionId, prompt: [{ type: 'text', text: message }] })
+    stage = text ? 'done' : 'empty'
+    return text
+  } finally {
+    child.kill()
+  }
+}
+http
+  .createServer(async (req, res) => {
+    if (req.url === '/ready') {
+      res.end(stage)
+      return
+    }
+    if (used || req.method !== 'POST') {
+      res.writeHead(403)
+      res.end()
+      return
+    }
+    used = true
+    try {
+      if (!(await ready)) throw Error()
+      let data = ''
+      for await (const part of req) data += part
+      const reply = await turn(JSON.parse(data))
+      res.end(JSON.stringify({ reply, stage, tools }))
+    } catch {
+      res.end(JSON.stringify({ stage }))
+    }
+  })
+  .listen(8080)
+setTimeout(() => process.exit(0), 93000)
