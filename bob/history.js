@@ -1,3 +1,5 @@
+import { storedCalls } from './activity.js'
+
 // A page bounds transfer size only. There is no age or row limit on storage.
 const pageSize = 32
 
@@ -17,18 +19,19 @@ export function historyPage(sql, { before, after } = {}) {
   const rows =
     after !== undefined
       ? sql.exec(
-          'SELECT id,prompt,reply,status,images,guestId FROM turns WHERE id > ? ORDER BY id ASC LIMIT ?',
+          'SELECT id,prompt,reply,status,images,guestId,calls FROM turns WHERE id > ? ORDER BY id ASC LIMIT ?',
           after,
           pageSize + 1,
         )
       : sql.exec(
-          'SELECT id,prompt,reply,status,images,guestId FROM turns WHERE id < ? ORDER BY id DESC LIMIT ?',
+          'SELECT id,prompt,reply,status,images,guestId,calls FROM turns WHERE id < ? ORDER BY id DESC LIMIT ?',
           before ?? Number.MAX_SAFE_INTEGER,
           pageSize + 1,
         )
   const turns = rows.toArray()
   const more = turns.length > pageSize
   if (more) turns.pop()
+  for (const turn of turns) turn.calls = storedCalls(turn.calls)
   if (after !== undefined) return { turns, hasNewer: more }
   return { turns: turns.reverse(), hasOlder: more }
 }

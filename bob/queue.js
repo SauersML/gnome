@@ -1,9 +1,12 @@
+import { initBans, eligibleBans, applyBan } from './bans.js'
+import { publicCalls } from './activity.js'
 import { hasSlur } from './slurs.js'
 import { contextTurns } from './moderation.js'
 import { visible, recent, MAX_REPLY, MAX_PROMPT } from './room.js'
 import { historyPage } from './history.js'
 
 export function initRoom(sql) {
+  initBans(sql)
   sql.exec(
     'CREATE TABLE IF NOT EXISTS turns(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, prompt TEXT, reply TEXT)',
   )
@@ -11,6 +14,7 @@ export function initRoom(sql) {
     .exec('PRAGMA table_info(turns)')
     .toArray()
     .map((c) => c.name)
+  if (!cols.includes('calls')) sql.exec('ALTER TABLE turns ADD COLUMN calls TEXT')
   if (!cols.includes('guestId')) sql.exec('ALTER TABLE turns ADD COLUMN guestId TEXT')
   if (!cols.includes('status'))
     sql.exec("ALTER TABLE turns ADD COLUMN status TEXT NOT NULL DEFAULT 'done'")
@@ -123,10 +127,10 @@ export function complete(sql, id, result, ids = [id]) {
     sql.exec("UPDATE turns SET status='grouped' WHERE id=?", earlier)
   for (const [slot, data] of images.entries())
     sql.exec('INSERT INTO artwork VALUES(?,?,?)', id, slot, data)
-  sql.exec("UPDATE turns SET reply=?,status='done',images=? WHERE id=?", reply, images.length, id)
+  sql.exec("UPDATE turns SET reply=?,status='done',images=?,calls=? WHERE id=?", reply, images.length, JSON.stringify(publicCalls(result.calls, true)), id)
 }
 
-const WATCHDOG_MS = 110000
+const WATCHDOG_MS = 130000
 
 // The first guest starts the window. Later arrivals cannot postpone that window
 // or replace the watchdog for work that has already reached the runner.
@@ -149,8 +153,19 @@ export async function dispatchBatch(storage, runner) {
   const task = storage.transactionSync(() => takeNext(sql))
   if (task) {
     try {
-      const result = await runner.turn(task.prompt, task.history)
-      storage.transactionSync(() => complete(sql, task.id, result, task.ids))
+      const candidates = eligibleBans(sql).slice(0, 8)
+      const result = await runner.turn(task.prompt, task.history, { turnId: task.id, candidates })
+      storage.transactionSync(() => {
+        // Only the chat tool channel can request a ban. Text is always inert.
+        const actions = []
+        for (const { guestId } of candidates) {
+          if (!Array.isArray(result.bans) || !result.bans.includes(guestId)) continue
+          const status = applyBan(sql, guestId) ? 'completed' : 'failed'
+          actions.push({ kind: 'ban_ip', status })
+        }
+        const calls = publicCalls(result.calls, true).filter((c) => c.kind !== 'ban_ip')
+        complete(sql, task.id, { ...result, calls: [...calls.slice(0, 32 - actions.length), ...actions] }, task.ids)
+      })
     } catch {
       storage.transactionSync(() => {
         for (const id of task.ids) sql.exec("UPDATE turns SET status='failed' WHERE id=?", id)

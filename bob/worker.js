@@ -1,6 +1,6 @@
+import { attachActivity } from './activity.js'
 import { identity } from './identity.js'
-import { initBans } from './bans.js'
-import { submit, review } from './review.js'
+import { submit } from './submit.js'
 import { hasSlur } from './slurs.js'
 import { publicTurn } from './moderation.js'
 import { initRoom, wakePending, dispatchBatch } from './queue.js'
@@ -9,7 +9,7 @@ import { DurableObject } from 'cloudflare:workers'
 import page from './index.html'
 import style from './room.css'
 import client from './client.txt'
-import markdown from './node_modules/markdown-it/dist/browser/markdown-it.umd.min.js' with { type: 'text' }
+import { formatReply } from './markdown.js'
 import license from './node_modules/markdown-it/LICENSE' with { type: 'text' }
 import { visible, accepts, readJSON, MAX_PROMPT } from './room.js'
 
@@ -23,7 +23,7 @@ const headers = {
   'Cache-Control': 'no-store',
 }
 const json = (data, status = 200, cookie) =>
-  Response.json(data.turns ? { ...data, turns: data.turns.map(publicTurn) } : data, {
+  Response.json(data.turns ? { ...data, turns: data.turns.map(publicTurn).map(formatReply) } : data, {
     status,
     headers: cookie ? { ...headers, 'Set-Cookie': cookie } : headers,
   })
@@ -31,7 +31,7 @@ const assets = new Map([
   ['/bob', [page, 'text/html']],
   ['/bob/', [page, 'text/html']],
   ['/bob/room.css', [style, 'text/css']],
-  ['/bob/markdown-it.js', ['/*!\n' + license + '\n*/\n' + markdown, 'text/javascript']],
+  ['/bob/markdown-it-license.txt', [license, 'text/plain']],
   ['/bob/client.js', [client, 'text/javascript']],
 ])
 
@@ -40,7 +40,6 @@ export class PublicRoom extends DurableObject {
     super(ctx, env)
     this.sql = ctx.storage.sql
     initRoom(this.sql)
-    initBans(this.sql)
     this.sql.exec(
       'CREATE TABLE IF NOT EXISTS room_key(id INTEGER PRIMARY KEY,secret BLOB NOT NULL)',
     )
@@ -74,9 +73,6 @@ export class PublicRoom extends DurableObject {
   async ask(prompt, guest, cursor) {
     const result = this.ctx.storage.transactionSync(() => submit(this.sql, prompt, guest, cursor))
     if (result.status === 202) await wakePending(this.ctx.storage)
-    else if (result.status === 422 || result.status === 429) {
-      this.ctx.waitUntil(review(this.sql, this.env.RUNNER).catch(() => {}))
-    }
     return result
   }
   async alarm() {
@@ -127,8 +123,15 @@ export default {
         .join(';'),
       request.headers.get('cf-connecting-ip') || '',
     )
-    if (request.method === 'GET')
-      return json({ ...(await room.state(cursor)), online, viewerId }, 200, cookie)
+    if (request.method === 'GET') {
+      const page = await room.state(cursor)
+      if (online && page.turns.some((t) => t.status === 'submitted')) {
+        try {
+          attachActivity(page.turns, await env.RUNNER.activity())
+        } catch {} // Older runners and missed updates must never block the feed.
+      }
+      return json({ ...page, online, viewerId }, 200, cookie)
+    }
     if (!accepts(request)) return json({ error: 'Public room requests only.' }, 403)
     if (!online) return json({ error: 'Bob is offline.' }, 503)
     try {

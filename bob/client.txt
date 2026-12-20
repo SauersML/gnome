@@ -30,31 +30,44 @@ function guestCard(id, prompt) {
   return guest
 }
 
-const markdown = globalThis.markdownit?.({ html: false, breaks: true, linkify: true })
-if (markdown) {
-  // Replies are public input. Only allow ordinary web links and the room's own PNG attachments.
-  markdown.validateLink = (url) => /^https?:\/\//i.test(url)
-  markdown.renderer.rules.image = (tokens, i) => markdown.utils.escapeHtml(tokens[i].content)
-  markdown.renderer.rules.link_open = (tokens, i, options, env, renderer) => {
-    tokens[i].attrSet('rel', 'noopener noreferrer')
-    tokens[i].attrSet('target', '_blank')
-    return renderer.renderToken(tokens, i, options)
-  }
-  // Markdown table alignments use inline styles, which the room's CSP excludes.
-  for (const tag of ['td', 'th']) markdown.renderer.rules[tag + '_open'] = () => '<' + tag + '>'
-}
-function answerBody(value) {
-  if (markdown && value) {
-    try {
-      const body = document.createElement('div')
-      body.className = 'markdown'
-      body.innerHTML = markdown.render(value)
-      return body
-    } catch {
-      // A parser failure must not break polling for the rest of the conversation.
-    }
+function answerBody(value, html) {
+  if (html) {
+    const body = document.createElement('div')
+    body.className = 'markdown'
+    // Only the room's server-rendered Markdown goes into this field.
+    body.innerHTML = html
+    return body
   }
   return document.createTextNode(value)
+}
+
+const toolLabels = new Map(Object.entries({
+  read: 'Read file', edit: 'Edit file', delete: 'Delete file', move: 'Move file',
+  search: 'Search', execute: 'Run command', fetch: 'Fetch', think: 'Think',
+  other: 'Tool call', draw: 'Draw image', ban_ip: 'ban_ip',
+}))
+const toolStates = new Map(Object.entries({
+  pending: 'Pending', in_progress: 'Running', completed: 'Done', failed: 'Failed', called: 'Called',
+}))
+
+function toolList(calls) {
+  const list = document.createElement('details')
+  list.className = 'tools'
+  const summary = document.createElement('summary')
+  const last = calls.at(-1)
+  const label = (call) => toolLabels.get(call.kind) || 'Tool call'
+  const status = (call) => toolStates.get(call.status) || 'Called'
+  summary.textContent = calls.length === 1 ? label(last) + ' · ' + status(last) :
+    calls.length + ' tool calls · ' + label(last) + ' · ' + status(last)
+  list.append(summary)
+  for (const call of calls) {
+    const row = document.createElement('div')
+    const state = document.createElement('span')
+    state.textContent = status(call)
+    row.append(document.createTextNode(label(call)), state)
+    list.append(row)
+  }
+  return list
 }
 
 let oldest = 0,
@@ -93,26 +106,31 @@ function update() {
   element('notice').textContent =
     error || (!online ? 'Bob is offline. Your draft stays in this tab.' : '')
 }
-function card(role, label, value) {
+function card(role, label, value, turn) {
   const article = document.createElement('article')
   const title = document.createElement('b')
   title.textContent = label
   article.className = role
-  article.append(title, role === 'bob' ? answerBody(value) : document.createTextNode(value))
+  article.append(title)
+  if (turn?.calls?.length) article.append(toolList(turn.calls))
+  article.append(role === 'bob' ? answerBody(value, turn.replyHtml) : document.createTextNode(value))
   return article
 }
 function reply(turn, guest) {
   if (turn.status === 'grouped') return null
   if (turn.status === 'queued' || turn.status === 'submitted') {
-    const node = document.createElement('p')
-    node.className = 'progress'
-    node.textContent = '...'
-    pending.set(turn.id, { guest, node })
+    const dots = document.createElement('p')
+    dots.className = 'progress'
+    dots.textContent = '...'
+    const list = turn.calls?.length ? toolList(turn.calls) : null
+    const node = list ? document.createElement('div') : dots
+    if (list) node.append(list, dots)
+    pending.set(turn.id, { guest, node, list, dots, signature: JSON.stringify(turn.calls || []) })
     return node
   }
   if (turn.status === 'failed')
     return card('failed', 'Bob couldn’t reply', 'Please try again.')
-  const node = card('bob', 'Bob', turn.reply)
+  const node = card('bob', 'Bob', turn.reply, turn)
   for (let i = 0; i < turn.images; i++) {
     const img = document.createElement('img')
     img.alt = 'Drawing by Bob ' + (i + 1)
@@ -148,7 +166,15 @@ function render(room) {
   let changed = false
   for (const turn of room.turns) {
     const existing = pending.get(turn.id)
-    if (!existing || turn.status === 'queued' || turn.status === 'submitted') continue
+    if (!existing || turn.status === 'queued') continue
+    if (turn.status === 'submitted') {
+      if (!turn.calls?.length || JSON.stringify(turn.calls) === existing.signature) continue
+      const node = reply(turn, existing.guest)
+      pending.get(turn.id).list.open = Boolean(existing.list?.open)
+      existing.node.replaceWith(node)
+      changed = true
+      continue
+    }
     pending.delete(turn.id)
     if (turn.status === 'hidden') {
       existing.guest.remove()
@@ -156,6 +182,7 @@ function render(room) {
     } else {
       const answer = reply(turn, existing.guest)
       if (answer) {
+        if (existing.list?.open && turn.calls?.length) answer.children[1].open = true
         existing.node.replaceWith(answer)
         firstAnswer ??= answer
       } else existing.node.remove()
@@ -176,7 +203,7 @@ function render(room) {
   }
   // Keep insertion points for all replies, with one indicator below the latest guest.
   const lastPending = Math.max(...pending.keys())
-  for (const [id, { node }] of pending) node.hidden = id !== lastPending
+  for (const [id, { dots }] of pending) dots.hidden = id !== lastPending
   element('empty').hidden = Boolean(thread.firstElementChild)
   if (changed && (firstPage || nearEnd || sending)) {
     // Leave the first line visible when the reply spans multiple screens.

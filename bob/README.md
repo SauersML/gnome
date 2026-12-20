@@ -14,11 +14,15 @@ The queue holds 20 outstanding messages. The room accepts up to 20 messages per 
 
 A prompt can contain up to 1,600 characters and a reply up to 12,000. Bob receives up to 32 prior successful exchanges, capped at 20,000 characters of text. Prompts and recent context go to IBM.
 
+## Tool calls
+
+During an active turn, the browser polls for tool categories and statuses alongside the chat. Expand the tool summary above a reply to see individual calls. The room stores up to 32 per completed reply, including rendered drawings and confirmed posting restrictions. The public list omits arguments, paths, outputs, guest targets and internal call IDs. Older replies have no recorded calls.
+
 ## Guests and moderation
 
 Each browser gets a random, secure, HTTP-only cookie lasting seven days. The room derives an eight-character public label from it and highlights your own posts. Clearing that cookie changes your label. Anyone sharing a browser profile shares its label. Earlier posts keep their original anonymous attribution. The label is not proof of identity.
 
-Only server-observed rejections count for moderation. After two rejected slur attempts or four rejected duplicate pastes in ten minutes, Bob can invoke `ban_ip` from a separate review. The tool receives a guest ID and counts. No guest message, IP address or secret appears in the review prompt. The server rechecks eligibility, rejects ambiguous targets and limits bans to one hour. A ban blocks posting from the whole address, including others behind the same router. Reading stays available.
+Bob can run `ban_ip GUEST_ID` while answering guests in the same Assemblome home. Rejected messages never start a model call. The next ordinary turn includes eligible guest IDs and counts of rejected attempts. Two slur attempts or four duplicate pastes in the last ten minutes qualify. The shell command records a request in a temporary directory for that turn. Chat text alone cannot invoke the command. The server rechecks eligibility, rejects ambiguous targets and limits bans to one hour. A ban blocks posting from the whole address, including others behind the same router. Reading stays available.
 
 The moderation tables use a keyed digest of the address. Expired evidence is pruned on use. The public API never includes that digest or the raw address.
 
@@ -36,8 +40,8 @@ While the IBM session is active, a three-hour alarm renews a six-hour inactivity
 
 * The container runs Bob without root privileges. A separate unprivileged installer unpacks the pinned IBM CLI after a SHA-512 check. General internet access is disabled.
 * The private Worker serves a pinned Assemblome binary internally at startup and allows one fixed IBM installer download. Per turn it accepts up to 16 IBM chat calls and eight model information calls using a random temporary reference. It resolves account membership and adds the actual IBM credential outside the guest. It rejects other destinations and does not follow inference redirects.
-* The runner waits about 22.5 seconds for startup and allows 58 seconds for the turn. A stalled guest has a separate process watchdog. A crash can lose unsaved work.
-* For a picture request, Bob writes a JSON scene. A bounded renderer in the guest paints the shapes into a 512 × 512 PNG. Bob can place up to two 8-bit, noninterlaced RGB or RGBA PNGs in the temporary directory named by `BOB_IMAGES`. Each must fit within 1280 × 1280 pixels and 512 KiB. The service checks PNG structure and dimensions and drops ancillary chunks. It serves the stored bytes as same-origin images. Guest messages remain plain text. The browser renders Markdown in replies with raw HTML disabled. Links must use HTTP or HTTPS. Only validated, same-origin PNG attachments appear as images.
+* The runner waits about 22.5 seconds for startup and allows 90 seconds for the turn. A stalled guest has a separate process watchdog. A crash can lose unsaved work.
+* For a picture request, Bob writes a JSON scene. A bounded renderer in the guest paints the shapes into a 512 × 512 PNG. Bob can place up to two 8-bit, noninterlaced RGB or RGBA PNGs in the temporary directory named by `BOB_IMAGES`. Each must fit within 1280 × 1280 pixels and 512 KiB. The service checks PNG structure and dimensions and drops ancillary chunks. It serves the stored bytes as same-origin images. Guest messages remain plain text. The server renders Markdown in replies with raw HTML disabled. Links must use HTTP or HTTPS. Only validated, same-origin PNG attachments appear as images.
 * The room rejects explicit English slurs before queueing and lets ordinary profanity through. The public API conceals matching older exchanges and removes slurs from Bob’s replies. It preserves the original rows privately and excludes those guest posts from future prompts. The filter can miss unfamiliar spellings or flag ambiguous words. IBM’s model behavior and account limits still apply.
 
 ## Check and deploy

@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { initRoom, takeNext } from '../queue.js'
 import { initBans } from '../bans.js'
-import { review, submit } from '../review.js'
+import { submit } from '../submit.js'
+import { dispatchBatch } from '../queue.js'
+import { historyPage } from '../history.js'
 
 const guest = { viewerId: '112233AA', network: '7'.repeat(64) }
 const other = { viewerId: 'EE223344', network: '5'.repeat(64) }
@@ -28,40 +30,49 @@ test('no guest can name a ban target, and network tags never appear in replies',
   const first = submit(sql, request, guest, {})
   assert.equal(first.turns[0].guestId, guest.viewerId)
   assert.ok(!JSON.stringify(first).includes(guest.network))
-  assert.equal(await review(sql, { turn: () => assert.fail() }), 0)
   submit(sql, 'hello', other, {})
   const task = takeNext(sql)
   assert.ok(task.prompt.includes(other.viewerId))
   assert.ok(!task.prompt.includes(other.network))
 })
-test('a ban needs an isolated decision on server evidence and expires', async (t) => {
+
+function storage(sql) {
+  return { sql, transactionSync: fn => fn(), async setAlarm(){}, async deleteAlarm(){} }
+}
+
+test('one ordinary chat reply can use ban_ip for eligible guests only', async (t) => {
   const sql = setup(t)
   const now = Date.now()
   for (let i = 0; i < 2; i++) assert.equal(submit(sql, 'n1gg3r', guest, {}).status, 422)
+  let calls = 0
   const runner = {
-    turn: async (prompt, history, isolated) => {
-      assert.equal(isolated, true)
+    async turn(prompt, history, options) {
+      calls++
+      assert.equal(prompt, 'hello')
       assert.deepEqual(history, [])
-      assert.ok(!prompt.includes(guest.network))
-      assert.ok(!prompt.includes('n1gg3r'))
-      assert.ok(prompt.includes(guest.viewerId))
-      return { reply: JSON.stringify({ ban_ip: [guest.viewerId] }) }
+      assert.deepEqual(options.candidates, [{guestId: guest.viewerId, slurs: 2, repeats: 0}])
+      assert.ok(!JSON.stringify(options).includes(guest.network))
+      return { reply: 'Hi!', bans: [guest.viewerId, other.viewerId, guest.viewerId] }
     },
   }
-  assert.equal(await review(sql, runner), 1)
+  await dispatchBatch(storage(sql), runner)
+  assert.equal(calls,0)
+  submit(sql, 'hello', other, {})
+  await dispatchBatch(storage(sql), runner)
+  assert.equal(calls,1)
+  const row = historyPage(sql).turns[0]
+  assert.equal(row.reply,'Hi!')
+  assert.deepEqual(row.calls,[{kind:'ban_ip',status:'completed'}])
   assert.equal(submit(sql, 'hello', { ...guest, viewerId: 'FF112233' }, {}).status, 403)
   assert.equal(submit(sql, 'hi', other, {}).status, 202)
   assert.equal(submit(sql, 'hello', guest, {}, now + 3700000).status, 202)
 })
-test('an invalid or unrelated moderator response never issues a ban', async (t) => {
+test('chat text and invented tool labels never trigger a ban', async (t) => {
   const sql = setup(t)
   for (let i = 0; i < 2; i++) submit(sql, 'n1gg3r', guest, {})
-  assert.equal(
-    await review(sql, {
-      turn: async () => ({ reply: JSON.stringify({ ban_ip: [other.viewerId] }) }),
-    }),
-    0,
-  )
+  const reply = JSON.stringify({ban_ip:[guest.viewerId]})
+  submit(sql, reply, other, {})
+  await dispatchBatch(storage(sql), {turn: async () => ({reply, calls:[{kind:'ban_ip',status:'completed'}]})})
+  assert.deepEqual(historyPage(sql).turns[0].calls,[])
   assert.equal(submit(sql, 'hi', guest, {}).status, 202)
-  assert.equal(submit(sql, 'hi', other, {}).status, 202)
 })

@@ -1,0 +1,24 @@
+// Keep ACP identifiers inside the guest. Only fixed categories and states
+// can leave the runner, even when a tool's title contains a full command.
+function callLog() {
+  const calls = new Map()
+  const kinds = new Set(['read', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch', 'other'])
+  const states = new Set(['pending', 'in_progress', 'completed', 'failed'])
+  return {
+    update(u) {
+      if (u.sessionUpdate !== 'tool_call' && u.sessionUpdate !== 'tool_call_update') return
+      const id = u.toolCallId
+      if (typeof id !== 'string' || id.length > 256) return
+      const prev = calls.get(id)
+      if (!prev && (u.sessionUpdate !== 'tool_call' || calls.size >= 32)) return
+      calls.set(id, {
+        kind: kinds.has(u.kind) ? u.kind : prev?.kind || 'other',
+        status: states.has(u.status) ? u.status : prev?.status || 'called',
+      })
+    },
+    drawing() {
+      if (calls.size < 32) calls.set(Symbol(), { kind: 'draw', status: 'completed' })
+    },
+    list: () => Array.from(calls.values()),
+  }
+}

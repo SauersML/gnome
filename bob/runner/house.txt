@@ -187,7 +187,7 @@ async function start(job, { prompt, log }) {
           baseUrl: 'http://127.0.0.1:' + bridge.address().port + '/v1',
           modelWindowTokens: 65536,
           maxTokens: 4096,
-          systemPrompt: 'You are Bob in the public bobchat room. Reply to the current guests.',
+          systemPrompt: 'You are Bob in the public bobchat room. Reply to the current guests. You can use the ban_ip command during this turn for eligible abusive guests.',
           denyTools: ['run', 'job'],
         },
         modules: { fleet: false, fetch: false },
@@ -231,7 +231,7 @@ process.on('message', (msg) => {
     if (current) return process.send({ type: 'error', id: msg.id, reason: 'busy' })
     const job = { id: msg.id, tag: randomBytes(16).toString('hex'), stage: 'start' }
     current = job
-    job.timer = setTimeout(() => finish(job, job.stage + '-timeout'), 55000)
+    job.timer = setTimeout(() => finish(job, job.stage + '-timeout'), 84000)
     start(job, msg).catch(() => finish(job, 'start'))
   } else if (current && current.id === msg.id) {
     if (msg.type === 'cancel') finish(current, 'cancelled')

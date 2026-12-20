@@ -1,3 +1,6 @@
+import { publicCalls } from '../activity.js'
+import ban from './ban.txt'
+import calls from './calls.txt'
 import { imageHint } from './prompt.js'
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers'
 import start from './start.txt'
@@ -10,16 +13,18 @@ import { pngBytes, snapshot } from './artifacts.js'
 import { readJSON, visible, MAX_REPLY, MAX_PROMPT } from '../room.js'
 import { endpoints, destination, active } from './policy.js'
 
-const BUILD = 'home-2'
+const BUILD = 'home-3'
 const entry =
   'const BUILD=' +
   JSON.stringify(BUILD) +
+  ';const BAN_SOURCE=' + JSON.stringify(ban) +
   ';const HOUSE_SOURCE=' +
   JSON.stringify(house) +
   ';' +
   'const DRAW_SOURCE=' +
   JSON.stringify(draw) +
   ';\n' +
+  calls + '\n' +
   fileHelpers +
   '\n' +
   start.replace('// HOME_BRIDGE', () => bridge)
@@ -143,8 +148,22 @@ export class BobBox extends DurableObject {
     if (this.lease) return this.lease.accepting
     return this.run('', [], true)
   }
-  async run(prompt, history, warmOnly = false, isolated = false) {
-    if (this.lease && !isolated && !warmOnly) await this.lease.finished
+  async activity() {
+    const lease = this.lease
+    if (!lease?.turnId || !lease.accepting || !this.ctx.container.running) return null
+    if (lease.nextPoll > Date.now()) return lease.latest ?? null
+    lease.nextPoll = Date.now() + 800
+    try {
+      const port = this.ctx.container.getTcpPort(8080)
+      const response = await port.fetch('http://box/activity', { signal: AbortSignal.timeout(600) })
+      const data = await readJSON(response, 4096)
+      if (lease === this.lease && data.id === lease.turnId)
+        lease.latest = { id: lease.turnId, calls: publicCalls(data.calls) }
+    } catch {}
+    return lease === this.lease ? lease.latest ?? null : null
+  }
+  async run(prompt, history, warmOnly = false, { turnId = null, candidates = [] } = {}) {
+    if (this.lease && !warmOnly) await this.lease.finished
     if (this.lease) throw Error('Busy')
     let release
     const finished = new Promise((resolve) => {
@@ -155,9 +174,10 @@ export class BobBox extends DurableObject {
     let cold = !container.running
     this.lease = {
       alias,
+      turnId,
       accepting: !cold,
       finished,
-      until: Date.now() + 95000,
+      until: Date.now() + 120000,
       budget: { install: 0, house: 0, chat: 16, info: 8 },
     }
     try {
@@ -204,8 +224,8 @@ export class BobBox extends DurableObject {
       }
       this.lease.accepting = true
       if (warmOnly) return true
-      const files = isolated ? undefined : await this.ctx.storage.get('workspace')
-      const log = isolated ? undefined : await this.ctx.storage.get('home-v1')
+      const files = await this.ctx.storage.get('workspace')
+      const log = await this.ctx.storage.get('home-v1')
       const lease = {
         token: alias,
         refreshToken: '',
@@ -216,14 +236,15 @@ export class BobBox extends DurableObject {
         method: 'POST',
         body: JSON.stringify({
           prompt,
+          turnId,
           history,
           lease,
           files,
           log,
-          isolated,
+          candidates,
           hint: imageHint(prompt, history),
         }),
-        signal: AbortSignal.timeout(58000),
+        signal: AbortSignal.timeout(90000),
       })
       const result = await readJSON(r, 3900000)
       const images = Array.isArray(result.images)
@@ -243,13 +264,15 @@ export class BobBox extends DurableObject {
         logSize: result.homeLog?.length,
         tools: result.tools,
       }
-      if (isolated) return { reply, images, meta }
+      const calls = publicCalls(result.calls, true)
+      const bans = candidates.filter((c) => Array.isArray(result.bans) && result.bans.includes(c.guestId))
+        .map((c) => c.guestId)
       if (typeof result.homeLog === 'string' && result.homeLog.length <= 500000)
         await this.ctx.storage.put('home-v1', result.homeLog)
       await this.ctx.storage.put('last-success', { ...meta, ts: Date.now(), images: images.length })
       const saved = snapshot(result.files)
       if (saved) await this.ctx.storage.put('workspace', saved)
-      return { reply, images }
+      return { reply, images, calls, bans }
     } finally {
       this.lease = null
       release()
@@ -268,8 +291,12 @@ export default class Runtime extends WorkerEntrypoint {
   async health() {
     return this.env.BOX.getByName(BOX_NAME).health()
   }
-  async turn(prompt, history, isolated = false) {
+  async activity() {
+    return this.env.BOX.getByName(BOX_NAME).activity()
+  }
+  async turn(prompt, history, options = {}) {
+    if (typeof options !== 'object' || !options) throw Error('Invalid chat turn')
     if (!active(this.env.SESSION) || !visible(prompt, MAX_PROMPT)) throw Error('Room unavailable')
-    return this.env.BOX.getByName(BOX_NAME).run(prompt, history, false, isolated)
+    return this.env.BOX.getByName(BOX_NAME).run(prompt, history, false, options)
   }
 }

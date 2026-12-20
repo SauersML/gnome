@@ -386,3 +386,36 @@ article.bob img {
 .markdown th {
   background: #e8efe8;
 }
+.markdown hr {
+  border: 0;
+  border-top: 1px solid #d7e1d8;
+  margin: 1em 0;
+}
+.tools {
+  width: fit-content;
+  max-width: 100%;
+  margin: 6px 0 12px;
+  border: 1px solid #d6e3d9;
+  border-radius: 10px;
+  color: #395642;
+  background: #f1f6f1;
+  font: 500 13px/1.5 system-ui;
+  white-space: normal;
+}
+.tools summary {
+  cursor: pointer;
+  padding: 8px 12px;
+}
+.tools > div {
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+  padding: 5px 12px;
+  border-top: 1px solid #dce7de;
+}
+.tools span {
+  color: #506954;
+}
+.tools + .progress {
+  margin-top: 0;
+}

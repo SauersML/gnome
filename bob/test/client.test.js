@@ -1,13 +1,10 @@
+import { formatReply } from '../markdown.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 
 const client = readFileSync(new URL('../client.txt', import.meta.url), 'utf8')
-const markdownLibrary = readFileSync(
-  new URL('../node_modules/markdown-it/dist/browser/markdown-it.umd.min.js', import.meta.url),
-  'utf8',
-)
 function setup(room, withMarkdown = false) {
   function node() {
     return {
@@ -81,7 +78,8 @@ function setup(room, withMarkdown = false) {
     setInterval() {},
     fetch: async () => Response.json(room),
   }
-  if (withMarkdown) runInNewContext(markdownLibrary, context)
+  if (withMarkdown) context.fetch = async () =>
+    Response.json({ ...room, turns: room.turns.map(t => formatReply({status: 'done', ...t})) })
   runInNewContext(client, context)
   return { ids, context }
 }
@@ -378,4 +376,36 @@ test('phone keyboard and draft resizing preserve the reader’s scroll position'
   context.window.visualViewport = {height:210, scale:2}
   context.sizeChat()
   assert.equal(context.document.body.style.height,'300px')
+})
+
+test('reply 316 renders even without any browser Markdown library', async () => {
+  const reply = '**A64064A4:**\n```python\nprint("None")\n```\n\n---\n\n**Another:** OK'
+  const turn = formatReply({ id: 316, status: 'done', reply, prompt: 'example' })
+  const { ids } = setup({ online: true, turns: [turn] })
+  await flush()
+  const html = ids.thread.children[1].children[1].innerHTML
+  assert.match(html, /<strong>A64064A4:<\/strong>/)
+  assert.match(html, /<pre><code class="language-python">print\(&quot;None&quot;\)/)
+  assert.match(html, /<hr>/)
+})
+
+test('live tool calls stay attached to their batch when more guests post', async () => {
+  const t = { id: 1, status: 'submitted', prompt: 'look', calls: [] }
+  const room = { online: true, turns: [t, {id: 2, status:'queued', prompt:'hi'}] }
+  const { ids, context } = setup(room)
+  await flush()
+  t.calls.push({kind:'execute',status:'in_progress'})
+  await context.sync()
+  const list = ids.thread.children[1].children[0]
+  assert.equal(list.children[0].textContent,'Run command · Running')
+  assert.equal(ids.thread.children[1].children[1].hidden,true)
+  list.open = true
+  t.calls[0].status='completed'
+  t.status='done'
+  t.reply='hello'
+  await context.sync()
+  const answer=ids.thread.children[1]
+  assert.equal(answer.children[1].open,true)
+  assert.equal(answer.children[1].children[0].textContent,'Run command · Done')
+  assert.equal(answer.children[2].text,'hello')
 })

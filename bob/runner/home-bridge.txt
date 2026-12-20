@@ -17,9 +17,6 @@ function launchHome(dir) {
 }
 
 const publicHouse = launchHome(houseRoot)
-fs.mkdirSync(houseRoot + '/qa', { mode: 0o700 })
-fs.chownSync(houseRoot + '/qa', 1002, 1002)
-const testHouse = launchHome(houseRoot + '/qa')
 function installHouse() {
   // The download is answered by the private Worker, with a one-use startup budget.
   const bootstrap = `(async()=>{
@@ -29,7 +26,6 @@ function installHouse() {
     const bytes=Buffer.from(await response.arrayBuffer())
     if(crypto.createHash('sha256').update(bytes).digest('hex')!=='3babe9fab45eeb925a36bdad44ba70c91c49ba1735229612dc92497b4bb05423')throw Error()
     fs.writeFileSync('assemblome',bytes,{mode:0o500,flag:'wx'})
-    fs.symlinkSync('../assemblome','qa/assemblome')
   })().catch(()=>process.exit(1))`
   const installer = cp.spawn(process.execPath, ['-e', bootstrap], {
     cwd: houseRoot,
@@ -46,7 +42,7 @@ function installHouse() {
 const installed = installHouse()
 
 async function viaHome(request, temp) {
-  const child = request.isolated ? testHouse : publicHouse
+  const child = publicHouse
   const id = crypto.randomUUID()
   let result,
     homeLog,
@@ -58,8 +54,7 @@ async function viaHome(request, temp) {
     if (result) return result
     // Keep pre-migration chat and add only the matching suffix from the house.
     const history = [...request.history]
-    if (request.isolated) history.push(...previous)
-    else if (previous.length) {
+    if (previous.length) {
       const prior = previous.at(-1)
       if (history.at(-1)?.reply === prior.reply && history.at(-1)?.prompt === prior.prompt) {
         let i = 0
@@ -80,6 +75,7 @@ async function viaHome(request, temp) {
         const scene = require('/opt/draw.cjs').scene(text)
         if (scene) {
           fs.writeFileSync(temp + '/images/drawing.png', scene.png, { flag: 'wx' })
+          request.activity.drawing()
           return scene.caption
         }
       }
