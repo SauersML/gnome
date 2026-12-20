@@ -53,7 +53,7 @@ function renderReply(text) {
 
 const cache = new Map()
 export function formatReply(turn) {
-  if (!turn.reply || turn.status !== 'done') return turn
+  if (!turn.reply || !['done', 'ban', 'undecided'].includes(turn.status)) return turn
   try {
     if (!cache.has(turn.reply)) {
       if (cache.size >= 128) cache.delete(cache.keys().next().value)

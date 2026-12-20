@@ -227,6 +227,12 @@ function reply(turn, guest) {
 function cards(turns) {
   return turns.flatMap((turn) => {
     if (turn.status === 'hidden') return []
+    if (['ban', 'no_ban', 'undecided'].includes(turn.status)) {
+      const title = turn.status === 'undecided' ? 'Bob · No decision recorded' : 'Bob · Ban decision'
+      const entry = card('bob', title, turn.reply, turn)
+      if (turn.status === 'no_ban') entry.className = 'bob quiet'
+      return [entry]
+    }
     const guest = guestCard(turn.guestId, turn.prompt)
     const answer = reply(turn, guest)
     return answer ? [guest, answer] : [guest]

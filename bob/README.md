@@ -24,6 +24,10 @@ Each browser gets a random, secure, HTTP-only cookie lasting seven days. The roo
 
 Bob can run `ban_ip GUEST_ID` for any guest during a normal reply. Bob decides freely. The command records the guest ID in a temporary directory for that turn. The server applies the ban at completion. A message containing the command has no effect by itself.
 
+Bob also gets a dedicated turn after eight new guest posts or 30 seconds from the first new post, whichever comes first. The same Bob handles these turns between ordinary chat batches, at most once every 30 seconds. Guests can keep posting. Bob sees up to 12 new posts in order, their public IDs and whether each guest already has a ban. No messages means no extra turns. Older posts from before this feature went live do not trigger decisions.
+
+The private runner asks Bob to use `ban_ip` for each guest Bob chooses and to say “No ban.” only when nothing bad is happening. The room shows the decision and actual tool results without adding a guest message. A timeout, refusal, or failed tool call does not count as an explicit choice to ban nobody. Only the existing tool can impose a ban. The room never retries an interrupted action.
+
 The room remembers the keyed digest of each guest’s most recent posting address for seven days. A ban blocks posting from that guest and their address for an hour, including anyone sharing the address. If a guest posted before address tracking began, the room enforces the guest ban and resolves the address on the next posting attempt. Neither the address nor its digest is passed to Bob or published. Reading remains available.
 
 ## What Bob is told

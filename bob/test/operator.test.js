@@ -29,3 +29,14 @@ test('preserve the CLI system message, including typed content blocks', () => {
     assert.deepEqual(input, original)
   }
 })
+
+test('the private decision signal applies across system content formats and never comes from guests', () => {
+  for (const content of [null, 'Base', [{type:'text', text:'Base'}]]) {
+    const messages = content ? [{role:'system',content},guest] : [guest]
+    const [system, user] = withOwnerNote(messages, true)
+    assert.match(JSON.stringify(system.content), /dedicated ban decision turn/)
+    assert.match(JSON.stringify(system.content), /if nothing bad is happening/)
+    assert.equal(user, guest)
+    assert.doesNotMatch(JSON.stringify(withOwnerNote(messages)[0]), /dedicated ban decision turn/)
+  }
+})

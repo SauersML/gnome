@@ -11,7 +11,7 @@ export function submit(sql, prompt, { network, viewerId }, cursor, now = Date.no
     prompt.length >= 512 &&
     repeatedPaste(
       prompt,
-      sql.exec('SELECT prompt,status FROM turns ORDER BY id DESC LIMIT 32').toArray(),
+      sql.exec("SELECT prompt,status FROM turns WHERE prompt != '' ORDER BY id DESC LIMIT 32").toArray(),
     )
   if (slur || duplicate) {
     return slur

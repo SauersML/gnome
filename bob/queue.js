@@ -1,4 +1,5 @@
-import { initBans, applyBan } from './bans.js'
+import { initBans } from './bans.js'
+import { initDecisions, nextDecision, claimDecision, recordDecision, applyActions } from './decisions.js'
 import { publicCalls } from './activity.js'
 import { hasSlur } from './slurs.js'
 import { contextTurns } from './moderation.js'
@@ -23,6 +24,7 @@ export function initRoom(sql) {
     sql.exec('ALTER TABLE turns ADD COLUMN images INTEGER NOT NULL DEFAULT 0')
   sql.exec('CREATE INDEX IF NOT EXISTS guest_posts ON turns(guestId)')
   sql.exec('CREATE INDEX IF NOT EXISTS waiting ON turns(status,id)')
+  initDecisions(sql)
   sql.exec(
     'CREATE TABLE IF NOT EXISTS artwork(turn INTEGER, slot INTEGER, png BLOB NOT NULL, PRIMARY KEY(turn,slot))',
   )
@@ -140,7 +142,11 @@ export async function wakePending(storage, delay = 750) {
   const pending = storage.sql
     .exec("SELECT status FROM turns WHERE status IN ('queued','submitted') ORDER BY id LIMIT 1")
     .toArray()[0]
-  if (!pending) return
+  if (!pending) {
+    const next = nextDecision(storage.sql)
+    if (next && await storage.getAlarm() === null) await storage.setAlarm(next.due)
+    return
+  }
   const alarm = await storage.getAlarm()
   const when = Date.now() + delay
   if (alarm === null || (pending.status === 'queued' && alarm > when)) {
@@ -152,19 +158,24 @@ export async function dispatchBatch(storage, runner) {
   const { sql } = storage
   // Arm before claiming work so an alarm-write error leaves the prompts queued.
   await storage.setAlarm(Date.now() + WATCHDOG_MS)
-  const task = storage.transactionSync(() => takeNext(sql))
+  // Recover an interrupted chat first, even if a decision is due.
+  const interrupted = sql.exec("SELECT 1 FROM turns WHERE status='submitted' LIMIT 1").toArray().length
+  const decision = interrupted ? null : storage.transactionSync(() => claimDecision(sql))
+  if (decision?.length) {
+    let result
+    try {
+      result = await runner.decide(decision)
+    } catch {
+      result = {}
+    }
+    storage.transactionSync(() => recordDecision(sql, result))
+  }
+  const task = decision?.length ? null : storage.transactionSync(() => takeNext(sql))
   if (task) {
     try {
       const result = await runner.turn(task.prompt, task.history, { turnId: task.id, speaker: task.speaker })
       storage.transactionSync(() => {
-        // Only the chat tool channel can request a ban. Text is always inert.
-        const actions = []
-        for (const guestId of new Set(Array.isArray(result.bans) ? result.bans : [])) {
-          const status = applyBan(sql, guestId) ? 'completed' : 'failed'
-          actions.push({ kind: 'ban_ip', status, guestId })
-        }
-        const calls = publicCalls(result.calls, true).filter((c) => c.kind !== 'ban_ip')
-        complete(sql, task.id, { ...result, calls: [...calls.slice(0, Math.max(0, 32 - actions.length)), ...actions] }, task.ids)
+        complete(sql, task.id, { ...result, calls: applyActions(sql, result) }, task.ids)
       })
     } catch {
       storage.transactionSync(() => {
@@ -174,5 +185,9 @@ export async function dispatchBatch(storage, runner) {
   }
   if (sql.exec("SELECT id FROM turns WHERE status='queued' LIMIT 1").toArray().length)
     await storage.setAlarm(Date.now())
-  else await storage.deleteAlarm()
+  else {
+    const next = nextDecision(sql)
+    if (next) await storage.setAlarm(next.due)
+    else await storage.deleteAlarm()
+  }
 }

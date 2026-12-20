@@ -436,3 +436,10 @@ article.bob img {
 
 .markdown figure { margin: 1em 0; }
 .markdown figcaption { color: #395642; font-size: .95em; }
+
+article.quiet {
+  margin: 12px 0;
+  color: #395642;
+  font: 13px/1.5 system-ui;
+}
+article.quiet b { display: inline; margin-right: .6em; }

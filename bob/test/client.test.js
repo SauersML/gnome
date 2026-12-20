@@ -428,3 +428,18 @@ test('multiple bare and fenced scenes keep surrounding answers in order',()=>{
   assert.match(result.replyHtml,/First!.*bob-scene.*pie.*<strong>Between<\/strong>.*bob-scene.*hat &lt;script&gt;.*Last!/s)
   assert.doesNotMatch(result.replyHtml,/```|<script>/)
 })
+
+test('decision turns show the real outcome without a synthetic guest', async () => {
+  const {ids} = setup({online:true, turns:[
+    {id:1,status:'no_ban',prompt:'',reply:'No ban.'},
+    {id:2,status:'ban',prompt:'',reply:'Done.',calls:[{kind:'ban_ip',guestId:'ABCD1234',status:'completed'}]},
+    {id:3,status:'undecided',prompt:'',reply:'I am unsure.'},
+  ]})
+  await flush()
+  const rows = ids.thread.children
+  assert.equal(rows.length,3)
+  assert.equal(rows[0].children[1].text,'No ban.')
+  assert.match(rows[1].children[1].children[0].textContent,/ABCD1234 · Banned for 1 hour/)
+  assert.match(rows[2].firstElementChild.textContent,/No decision recorded/)
+  assert.equal(rows[2].children[1].text,'I am unsure.')
+})

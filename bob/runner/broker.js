@@ -45,7 +45,8 @@ export class Egress extends WorkerEntrypoint {
         : destination(req, alias)
     if (!kind) return deny()
     const box = this.env.BOX.getByName(BOX_NAME)
-    if (!(await box.allow(kind, alias ?? null))) return deny(429)
+    const permission = await box.allow(kind, alias ?? null)
+    if (!permission) return deny(429)
     if (kind === 'house')
       return new Response(binary.slice(0), {
         headers: { 'Content-Type': 'application/octet-stream' },
@@ -57,7 +58,7 @@ export class Egress extends WorkerEntrypoint {
       try {
         const request = await readJSON(req, 524288)
         if (!Array.isArray(request.messages)) return deny(400)
-        request.messages = withOwnerNote(request.messages)
+        request.messages = withOwnerNote(request.messages, permission === 'decision')
         body = JSON.stringify(request)
       } catch {
         return deny(400)
@@ -98,7 +99,7 @@ export class Egress extends WorkerEntrypoint {
       redirect: 'manual',
     })
     if (!r.ok) return deny(502)
-    if (kind === 'chat') console.info('bobchat owner note accepted by inference')
+    if (permission === 'decision') console.info('bobchat decision accepted by inference')
     return new Response(r.body, {
       headers: { 'content-type': r.headers.get('content-type') || 'application/json' },
     })
@@ -116,7 +117,8 @@ export class BobBox extends DurableObject {
     const lease = this.lease
     if (!lease || Date.now() > lease.until || !Object.hasOwn(lease.budget, kind)) return false
     if (kind !== 'install' && kind !== 'house' && alias !== lease.alias) return false
-    return --lease.budget[kind] >= 0
+    if (--lease.budget[kind] < 0) return false
+    return kind === 'chat' && lease.decision ? 'decision' : true
   }
   async alarm() {
     const container = this.ctx.container
@@ -167,7 +169,7 @@ export class BobBox extends DurableObject {
     } catch {}
     return lease === this.lease ? lease.latest ?? null : null
   }
-  async run(prompt, history, warmOnly = false, { turnId = null, speaker = null } = {}) {
+  async run(prompt, history, warmOnly = false, { turnId = null, speaker = null, decision = false } = {}) {
     if (this.lease && !warmOnly) await this.lease.finished
     if (this.lease) throw Error('Busy')
     let release
@@ -180,6 +182,7 @@ export class BobBox extends DurableObject {
     this.lease = {
       alias,
       turnId,
+      decision,
       accepting: !cold,
       finished,
       until: Date.now() + 120000,
@@ -252,7 +255,7 @@ export class BobBox extends DurableObject {
           log,
           speaker,
           apology,
-          hint: imageHint(prompt, history),
+          hint: decision ? '' : imageHint(prompt, history),
         }),
         signal: AbortSignal.timeout(90000),
       })
@@ -264,7 +267,7 @@ export class BobBox extends DurableObject {
       const reply = replyText(result.reply)
       if (
         !['done', 'empty'].includes(result.stage) ||
-        (!reply && !images.length) ||
+        (!reply && !images.length && !(decision && result.bans?.length)) ||
         reply.includes(alias)
       )
         throw Error('Incomplete turn')
@@ -311,9 +314,17 @@ export default class Runtime extends WorkerEntrypoint {
   async activity() {
     return this.env.BOX.getByName(BOX_NAME).activity()
   }
+  async decide(posts) {
+    if (!active(this.env.SESSION) || !Array.isArray(posts) || !posts.length || posts.length > 12)
+      throw Error('Decision unavailable')
+    const prompt = 'Bob, this turn is for your own ban decision. Read the preceding guest posts. ' +
+      'Use ban_ip GUEST_ID for each guest you choose and briefly confirm. ' +
+      'Only if nothing bad is happening, reply exactly "No ban."'
+    return this.env.BOX.getByName(BOX_NAME).run(prompt, posts, false, { decision: true })
+  }
   async turn(prompt, history, options = {}) {
     if (typeof options !== 'object' || !options) throw Error('Invalid chat turn')
     if (!active(this.env.SESSION) || !visible(prompt, MAX_PROMPT)) throw Error('Room unavailable')
-    return this.env.BOX.getByName(BOX_NAME).run(prompt, history, false, options)
+    return this.env.BOX.getByName(BOX_NAME).run(prompt, history, false, { turnId: options.turnId, speaker: options.speaker })
   }
 }

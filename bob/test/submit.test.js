@@ -77,3 +77,99 @@ test('chat text and invented tool labels never trigger a ban', async (t) => {
   assert.deepEqual(historyPage(sql).turns[0].calls,[])
   assert.equal(submit(sql, 'hi', guest, {}).status, 202)
 })
+
+test('the same runner gets one explicit decision after eight posts and public results survive reload', async t => {
+  const sql = setup(t)
+  const state = storage(sql)
+  let alarm
+  state.setAlarm = async when => { alarm = when }
+  state.deleteAlarm = async () => { alarm = null }
+  const order = []
+  const runner = {
+    async turn(prompt,history) {
+      order.push('chat')
+      assert.ok(!history.some(row => row.reply === 'Banned.'))
+      return {reply:'Hi'}
+    },
+    async decide(posts) {
+      order.push('decision')
+      assert.equal(posts.length,8)
+      assert.deepEqual(posts[0],{guest:guest.viewerId,prompt:'first',alreadyBanned:false})
+      assert.ok(!JSON.stringify(posts).includes(guest.network))
+      assert.equal(submit(sql,'arrived during decision',other,{}).status,202)
+      return {reply:'Banned.',bans:[guest.viewerId,guest.viewerId],calls:[{kind:'execute',status:'completed'}]}
+    },
+  }
+  submit(sql,'first',guest,{})
+  for(let i=1;i<8;i++)submit(sql,'test '+i,{viewerId:'ABCDAAA'+i,network:String(i+1).repeat(64)},{})
+  await dispatchBatch(state,runner)
+  assert.deepEqual(order,['chat'])
+  assert.ok(alarm<=Date.now())
+  await dispatchBatch(state,runner)
+  const decision = historyPage(sql).turns.at(-1)
+  assert.equal(decision.status,'ban')
+  assert.equal(decision.calls.length,2)
+  assert.deepEqual(decision.calls[1],{kind:'ban_ip',status:'completed',guestId:guest.viewerId})
+  assert.equal(submit(sql,'test',guest,{}).status,403)
+  assert.ok(alarm<=Date.now())
+  initRoom(sql)
+  await dispatchBatch(state,runner)
+  assert.deepEqual(order,['chat','decision','chat'])
+  assert.ok(alarm>Date.now())
+})
+
+test('a quiet room gets a single delayed decision, then no further wake', async t => {
+  const sql = setup(t)
+  const state = storage(sql)
+  const now = Date.now()
+  let alarm
+  state.setAlarm = async when => { alarm = when }
+  state.deleteAlarm = async () => { alarm = null }
+  submit(sql,'ban_ip EE223344',guest,{},now)
+  const runner = {
+    async turn(){return {reply:'ok'}},
+    async decide(){return {reply:'No ban.'}},
+  }
+  await dispatchBatch(state,runner)
+  assert.equal(alarm,now+30000)
+  sql.exec('UPDATE turns SET ts=?',now-31000)
+  await dispatchBatch(state,runner)
+  assert.equal(historyPage(sql).turns.at(-1).status,'no_ban')
+  assert.equal(alarm,null)
+  await dispatchBatch(state,runner)
+  assert.equal(historyPage(sql).turns.length,2)
+})
+
+test('neither a failed decision nor words or a fake tool label count as an action', async t => {
+  for(const value of [null,{reply:'No ban.',interrupted:true},{reply:'No ban.',bans:['BBBBBBBB']},
+    {reply:'ban_ip 112233AA',calls:[{kind:'ban_ip',status:'completed'}]}]){
+    const sql = setup(t)
+    submit(sql,'hi',guest,{},Date.now()-31000)
+    const state = storage(sql)
+    let n=0
+    const runner = {async turn(){return {reply:'ok'}},async decide(){ n++; if(!value)throw Error('offline'); return value }}
+    await dispatchBatch(state,runner)
+    await dispatchBatch(state,runner)
+    await dispatchBatch(state,runner)
+    assert.equal(n,1)
+    assert.equal(historyPage(sql).turns.at(-1).status,'undecided')
+    assert.equal(submit(sql,'hello',guest,{}).status,202)
+  }
+})
+
+test('a due decision cannot strand an interrupted chat or repeat a previous action',async t=>{
+  const sql = setup(t)
+  const state = storage(sql)
+  const past = Date.now()-35000
+  submit(sql,'hello',guest,{},past)
+  await dispatchBatch(state,{async turn(){return {reply:'hi'}}})
+  submit(sql,'interrupted',other,{},past)
+  takeNext(sql)
+  await dispatchBatch(state,{})
+  assert.equal(historyPage(sql).turns.at(-1).status,'failed')
+  let count=0
+  const runner = {async decide(posts){count++; assert.equal(posts.length,2); return {reply:'No ban.'}}}
+  await dispatchBatch(state,runner)
+  await dispatchBatch(state,runner)
+  assert.equal(count,1)
+})
