@@ -5,6 +5,33 @@ const form = document.querySelector('form'),
 const earlier = element('earlier'),
   thread = element('thread')
 const pending = new Map()
+const markdown = globalThis.markdownit?.({ html: false, breaks: true, linkify: true })
+if (markdown) {
+  // Replies are public input. Only allow ordinary web links and the room's own PNG attachments.
+  markdown.validateLink = (url) => /^https?:\/\//i.test(url)
+  markdown.renderer.rules.image = (tokens, i) => markdown.utils.escapeHtml(tokens[i].content)
+  markdown.renderer.rules.link_open = (tokens, i, options, env, renderer) => {
+    tokens[i].attrSet('rel', 'noopener noreferrer')
+    tokens[i].attrSet('target', '_blank')
+    return renderer.renderToken(tokens, i, options)
+  }
+  // Markdown table alignments use inline styles, which the room's CSP excludes.
+  for (const tag of ['td', 'th']) markdown.renderer.rules[tag + '_open'] = () => '<' + tag + '>'
+}
+function answerBody(value) {
+  if (markdown && value) {
+    try {
+      const body = document.createElement('div')
+      body.className = 'markdown'
+      body.innerHTML = markdown.render(value)
+      return body
+    } catch {
+      // A parser failure must not break polling for the rest of the conversation.
+    }
+  }
+  return document.createTextNode(value)
+}
+
 let oldest = 0,
   syncing = false
 let online = false,
@@ -24,15 +51,16 @@ function card(role, label, value) {
   const title = document.createElement('b')
   title.textContent = label
   article.className = role
-  article.append(title, document.createTextNode(value))
+  article.append(title, role === 'bob' ? answerBody(value) : document.createTextNode(value))
   return article
 }
 function reply(turn) {
+  if (turn.status === 'grouped') return null
   if (turn.status === 'queued' || turn.status === 'submitted') {
     const node = document.createElement('p')
     node.className = 'progress'
     node.textContent = '...'
-    pending.set(turn.id, { node, status: turn.status })
+    pending.set(turn.id, node)
     return node
   }
   if (turn.status === 'failed')
@@ -53,7 +81,11 @@ function reply(turn) {
   return node
 }
 function cards(turns) {
-  return turns.flatMap((turn) => [card('user', 'Guest', turn.prompt), reply(turn)])
+  return turns.flatMap((turn) => {
+    const guest = card('user', 'Guest', turn.prompt)
+    const answer = reply(turn)
+    return answer ? [guest, answer] : [guest]
+  })
 }
 function render(room) {
   online = room.online
@@ -62,9 +94,11 @@ function render(room) {
   let changed = false
   for (const turn of room.turns) {
     const existing = pending.get(turn.id)
-    if (!existing || existing.status === turn.status) continue
+    if (!existing || turn.status === 'queued' || turn.status === 'submitted') continue
     pending.delete(turn.id)
-    existing.node.replaceWith(reply(turn))
+    const answer = reply(turn)
+    if (answer) existing.replaceWith(answer)
+    else existing.remove()
     changed = true
   }
   const fresh = room.turns.filter((t) => t.id > latest)
@@ -78,6 +112,9 @@ function render(room) {
     thread.append(...cards(fresh))
     changed = true
   }
+  // Keep insertion points for all replies, with one indicator below the latest guest.
+  const lastPending = Math.max(...pending.keys())
+  for (const [id, node] of pending) node.hidden = id !== lastPending
   if (changed && (nearEnd || sending)) window.scrollTo(0, document.body.scrollHeight)
 }
 function roomUrl() {

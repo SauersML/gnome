@@ -6,10 +6,13 @@
     "test": "node --test test/*.test.js",
     "check": "wrangler deploy --config ./wrangler.jsonc --dry-run",
     "deploy": "wrangler deploy --config ./wrangler.jsonc",
-    "check:runner": "cd runner && wrangler deploy --config ./wrangler.jsonc --dry-run",
-    "deploy:runner": "cd runner && wrangler deploy --config ./wrangler.jsonc"
+    "check:runner": "node runner/prepare.mjs && cd runner && wrangler deploy --config ./wrangler.jsonc --dry-run",
+    "deploy:runner": "node runner/prepare.mjs && cd runner && wrangler deploy --config ./wrangler.jsonc"
   },
   "devDependencies": {
     "wrangler": "4.147.0"
+  },
+  "dependencies": {
+    "markdown-it": "15.1.1"
   }
 }

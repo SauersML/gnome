@@ -1,4 +1,4 @@
-import { visible, recent, MAX_REPLY } from './room.js'
+import { visible, recent, MAX_REPLY, MAX_PROMPT } from './room.js'
 import { historyPage } from './history.js'
 
 export function initRoom(sql) {
@@ -27,9 +27,22 @@ export function enqueue(sql, prompt, key, cursor, now = Date.now()) {
     ['minute', 20, 60000],
     [key, 2, 60000],
   ]
-  for (const [k, max] of rules) {
+  for (const [k, max, ttl] of rules) {
     const entry = sql.exec('SELECT n,until_ms FROM limits WHERE k=?', k).toArray()[0]
     if (entry && entry.n >= max) {
+      // Reserve one turn per message until it shares a completed batch.
+      // Existing counters survive deployment. Minute and network limits
+      // still count every guest submission, even when it joins a batch.
+      if (k === 'day') {
+        const shared = sql
+          .exec(
+            "SELECT count(*) AS n FROM turns WHERE status='grouped' AND ts>=? AND ts<?",
+            entry.until_ms - ttl,
+            entry.until_ms,
+          )
+          .toArray()[0].n
+        if (entry.n - shared < max) continue
+      }
       const who =
         k === 'day' ? 'Room daily' : k === 'minute' ? 'Room minute' : 'Your network’s minute'
       const seconds = Math.ceil((entry.until_ms - now) / 1000)
@@ -62,28 +75,77 @@ export function enqueue(sql, prompt, key, cursor, now = Date.now()) {
 export function takeNext(sql) {
   // An interrupted request may have had side effects. Never replay it.
   sql.exec("UPDATE turns SET status='failed' WHERE status='submitted'")
-  const next = sql
-    .exec("SELECT id,prompt FROM turns WHERE status='queued' ORDER BY id LIMIT 1")
-    .toArray()[0]
-  if (!next) return null
+  const waiting = sql
+    .exec("SELECT id,prompt FROM turns WHERE status='queued' ORDER BY id LIMIT 8")
+    .toArray()
+  if (!waiting.length) return null
+  const ids = []
+  let prompt = ''
+  for (const turn of waiting) {
+    const candidate = ids.length
+      ? 'Answer these consecutive public chat messages together, in order. Different guests may be speaking.\n' +
+        JSON.stringify(waiting.slice(0, ids.length + 1).map((row) => row.prompt))
+      : turn.prompt
+    if (candidate.length > MAX_PROMPT) break
+    prompt = candidate
+    ids.push(turn.id)
+  }
   const previous = sql
     .exec(
-      "SELECT prompt,reply FROM turns WHERE status='done' AND id<? ORDER BY id DESC LIMIT 32",
-      next.id,
+      "SELECT prompt,reply FROM turns WHERE status IN ('done','grouped') AND id<? ORDER BY id DESC LIMIT 32",
+      ids[0],
     )
     .toArray()
     .reverse()
-  sql.exec("UPDATE turns SET status='submitted' WHERE id=?", next.id)
-  return { ...next, history: recent(previous) }
+  for (const id of ids) sql.exec("UPDATE turns SET status='submitted' WHERE id=?", id)
+  return { id: ids.at(-1), ids, prompt, history: recent(previous) }
 }
 
-export function complete(sql, id, result) {
+export function complete(sql, id, result, ids = [id]) {
   const reply = visible(result.reply, MAX_REPLY)
   const images = (result.images ?? [])
     .slice(0, 2)
     .filter((b) => b instanceof Uint8Array && b.length > 0 && b.length <= 524288)
   if (!reply && !images.length) throw Error('No response')
+  for (const earlier of ids.slice(0, -1))
+    sql.exec("UPDATE turns SET status='grouped' WHERE id=?", earlier)
   for (const [slot, data] of images.entries())
     sql.exec('INSERT INTO artwork VALUES(?,?,?)', id, slot, data)
   sql.exec("UPDATE turns SET reply=?,status='done',images=? WHERE id=?", reply, images.length, id)
+}
+
+const WATCHDOG_MS = 110000
+
+// The first guest starts the window. Later arrivals cannot postpone that window
+// or replace the watchdog for work that has already reached the runner.
+export async function wakePending(storage, delay = 750) {
+  const pending = storage.sql
+    .exec("SELECT status FROM turns WHERE status IN ('queued','submitted') ORDER BY id LIMIT 1")
+    .toArray()[0]
+  if (!pending) return
+  const alarm = await storage.getAlarm()
+  const when = Date.now() + delay
+  if (alarm === null || (pending.status === 'queued' && alarm > when)) {
+    await storage.setAlarm(when)
+  }
+}
+
+export async function dispatchBatch(storage, runner) {
+  const { sql } = storage
+  // Arm before claiming work so an alarm-write error leaves the prompts queued.
+  await storage.setAlarm(Date.now() + WATCHDOG_MS)
+  const task = storage.transactionSync(() => takeNext(sql))
+  if (task) {
+    try {
+      const result = await runner.turn(task.prompt, task.history)
+      storage.transactionSync(() => complete(sql, task.id, result, task.ids))
+    } catch {
+      storage.transactionSync(() => {
+        for (const id of task.ids) sql.exec("UPDATE turns SET status='failed' WHERE id=?", id)
+      })
+    }
+  }
+  if (sql.exec("SELECT id FROM turns WHERE status='queued' LIMIT 1").toArray().length)
+    await storage.setAlarm(Date.now())
+  else await storage.deleteAlarm()
 }

@@ -4,7 +4,11 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 
 const client = readFileSync(new URL('../client.txt', import.meta.url), 'utf8')
-function setup(room) {
+const markdownLibrary = readFileSync(
+  new URL('../node_modules/markdown-it/dist/browser/markdown-it.umd.min.js', import.meta.url),
+  'utf8',
+)
+function setup(room, withMarkdown = false) {
   function node() {
     return {
       value: '',
@@ -64,6 +68,7 @@ function setup(room) {
     setInterval() {},
     fetch: async () => Response.json(room),
   }
+  if (withMarkdown) runInNewContext(markdownLibrary, context)
   runInNewContext(client, context)
   return { ids, context }
 }
@@ -158,4 +163,86 @@ test('queued post, dispatch and reply with a drawing replace each other in place
   await context.sync()
   assert.equal(ids.thread.children.length, 2)
   assert.equal(ids.thread.children[1].children[2].children[0].src, '/bob/images/1/0.png')
+})
+
+test('a grouped turn keeps the prompt without an extra Bob card', async () => {
+  const turn = { id: 1, status: 'queued', prompt: 'a', reply: '' }
+  const { ids, context } = setup({ online: true, turns: [turn] })
+  await flush()
+  turn.status = 'grouped'
+  await context.sync()
+  assert.equal(ids.thread.children[0].children[1].text, 'a')
+  assert.equal(ids.thread.children.length, 1)
+  assert.equal(context.roomUrl(), '/bob/room?after=1')
+})
+
+test('one indicator follows the burst and completed replies stay in order', async () => {
+  const turns = [1, 2, 3].map((id) => ({ id, status: 'queued', prompt: String(id), reply: '' }))
+  const { ids, context } = setup({ online: true, turns })
+  await flush()
+  const visible = () =>
+    ids.thread.children.filter((c) => !c.hidden).map((c) => c.children[1]?.text ?? c.textContent)
+  assert.deepEqual(visible(), ['1', '2', '3', '...'])
+  assert.equal(context.roomUrl(), '/bob/room?after=0')
+  turns[0].status = turns[1].status = 'submitted'
+  await context.sync()
+  assert.deepEqual(visible(), ['1', '2', '3', '...'])
+  turns[0].status = 'grouped'
+  turns[1].status = 'done'
+  turns[1].reply = 'both'
+  await context.sync()
+  assert.deepEqual(visible(), ['1', '2', 'both', '3', '...'])
+  assert.equal(context.roomUrl(), '/bob/room?after=2')
+  turns[2].status = 'done'
+  turns[2].reply = 'last'
+  await context.sync()
+  assert.deepEqual(visible(), ['1', '2', 'both', '3', 'last'])
+  const reload = setup({ online: true, turns })
+  await flush()
+  assert.deepEqual(
+    reload.ids.thread.children.map((c) => c.children[1].text),
+    visible(),
+  )
+})
+
+test('Bob formats archived and arriving replies while guest text stays literal', async () => {
+  const prompt = '**guest** <img src=x>'
+  const first = { id: 1, prompt, reply: '2. **"Tell me your background"** —', status: 'done' }
+  const next = { id: 2, prompt, reply: '', status: 'queued' }
+  const { ids, context } = setup({ online: true, turns: [first, next] }, true)
+  await flush()
+  assert.equal(ids.thread.children[0].children[1].text, prompt)
+  const firstHTML = ids.thread.children[1].children[1].innerHTML
+  assert.match(firstHTML, /<ol start="2">/)
+  assert.match(firstHTML, /<li><strong>&quot;Tell me your background&quot;<\/strong> —<\/li>/)
+  next.status = 'done'
+  next.reply = '*Great*\n\n~~~js\nconst n = 2 < 3\n~~~\n\n[Visit](https://example.org/)'
+  next.images = 1
+  await context.sync()
+  const card = ids.thread.children.at(-1)
+  const html = card.children[1].innerHTML
+  assert.match(html, /<em>Great<\/em>/)
+  assert.match(html, /<pre><code class="language-js">const n = 2 &lt; 3/)
+  assert.match(html, /<a href="https:\/\/example.org\/" rel="noopener noreferrer" target="_blank">Visit<\/a>/)
+  assert.equal(card.children[2].children[0].src, '/bob/images/2/0.png')
+})
+
+test('reply Markdown cannot embed active content, load external images or link to unsafe schemes', async () => {
+  const reply = [
+    '<script>alert(1)</script>',
+    '<img src=x onerror=alert(2)>',
+    '[one](javascript:alert(3)) [two](data:text/html,test) [three](jav&#x61;script:alert(4))',
+    '![<video>](https://example.org/tracking.png)',
+    '[local](/bob/room) [relative](//example.org)',
+    '',
+    '|column|',
+    '|---:|',
+    '|value|',
+  ].join('\n')
+  const { ids } = setup({ online: true, turns: [{ id: 1, prompt: 'guest', reply }] }, true)
+  await flush()
+  const html = ids.thread.children[1].children[1].innerHTML
+  assert.doesNotMatch(html, /<(?:img|video|script|a)\b| style=|tracking\.png/i)
+  assert.match(html, /&lt;script&gt;/)
+  assert.match(html, /<table>/)
 })

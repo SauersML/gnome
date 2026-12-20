@@ -1,13 +1,28 @@
 import { imageHint } from './prompt.js'
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers'
 import start from './start.txt'
+import house from './house.txt'
+import bridge from './home-bridge.txt'
+import binary from './assemblome.bin'
 import draw from './draw.txt'
 import fileHelpers from './files.txt'
 import { pngBytes, snapshot } from './artifacts.js'
 import { readJSON, visible, MAX_REPLY, MAX_PROMPT } from '../room.js'
 import { endpoints, destination, active } from './policy.js'
 
-const entry = 'const DRAW_SOURCE=' + JSON.stringify(draw) + ';\n' + fileHelpers + '\n' + start
+const BUILD = 'home-2'
+const entry =
+  'const BUILD=' +
+  JSON.stringify(BUILD) +
+  ';const HOUSE_SOURCE=' +
+  JSON.stringify(house) +
+  ';' +
+  'const DRAW_SOURCE=' +
+  JSON.stringify(draw) +
+  ';\n' +
+  fileHelpers +
+  '\n' +
+  start.replace('// HOME_BRIDGE', () => bridge)
 const BOX_NAME = 'shared-room-v1'
 const SIX_HOURS = 21600000
 const deny = (status = 403) => new Response(null, { status })
@@ -15,10 +30,18 @@ const deny = (status = 403) => new Response(null, { status })
 export class Egress extends WorkerEntrypoint {
   async fetch(req) {
     const alias = req.headers.get('authorization')?.slice(7)
-    const kind = destination(req, alias)
+    const kind =
+      req.method === 'GET' &&
+      req.url === 'https://registry.npmjs.org/__bob_internal__/assemblome-linux-x86_64'
+        ? 'house'
+        : destination(req, alias)
     if (!kind) return deny()
     const box = this.env.BOX.getByName(BOX_NAME)
     if (!(await box.allow(kind, alias ?? null))) return deny(429)
+    if (kind === 'house')
+      return new Response(binary.slice(0), {
+        headers: { 'Content-Type': 'application/octet-stream' },
+      })
     if (kind === 'install') return fetch(endpoints.install, { redirect: 'manual' })
     if (!active(this.env.SESSION, 10)) return deny(401)
     let body
@@ -82,7 +105,7 @@ export class BobBox extends DurableObject {
   allow(kind, alias) {
     const lease = this.lease
     if (!lease || Date.now() > lease.until || !Object.hasOwn(lease.budget, kind)) return false
-    if (kind !== 'install' && alias !== lease.alias) return false
+    if (kind !== 'install' && kind !== 'house' && alias !== lease.alias) return false
     return --lease.budget[kind] >= 0
   }
   async alarm() {
@@ -102,6 +125,10 @@ export class BobBox extends DurableObject {
     const expiry = JSON.parse(this.env.SESSION).until * 1000
     await this.ctx.storage.setAlarm(Math.min(expiry, Date.now() + 3 * 3600000))
   }
+  async health() {
+    const meta = await this.ctx.storage.get('last-success')
+    return { build: BUILD, running: this.ctx.container.running, busy: Boolean(this.lease), meta }
+  }
   async ensureReady() {
     const c = this.ctx.container
     if (this.lease) return this.lease.accepting && c.running
@@ -109,26 +136,44 @@ export class BobBox extends DurableObject {
       try {
         const port = c.getTcpPort(8080)
         const r = await port.fetch('http://box/ready', { signal: AbortSignal.timeout(2000) })
-        if ((await r.text()) === 'ready') return true
+        if ((await r.text()) === 'ready' && r.headers.get('x-bob-build') === BUILD) return true
       } catch {}
       if (this.lease) return this.lease.accepting
     }
     if (this.lease) return this.lease.accepting
     return this.run('', [], true)
   }
-  async run(prompt, history, warmOnly = false) {
+  async run(prompt, history, warmOnly = false, isolated = false) {
+    if (this.lease && !isolated && !warmOnly) await this.lease.finished
     if (this.lease) throw Error('Busy')
+    let release
+    const finished = new Promise((resolve) => {
+      release = resolve
+    })
     const container = this.ctx.container
     const alias = crypto.randomUUID()
-    const cold = !container.running
+    let cold = !container.running
     this.lease = {
       alias,
       accepting: !cold,
+      finished,
       until: Date.now() + 95000,
-      budget: { install: cold ? 1 : 0, chat: 16, info: 8 },
+      budget: { install: 0, house: 0, chat: 16, info: 8 },
     }
     try {
+      if (!cold) {
+        const prior = await container
+          .getTcpPort(8080)
+          .fetch('http://box/ready', { signal: AbortSignal.timeout(3000) })
+        if ((await prior.text()) === 'ready' && prior.headers.get('x-bob-build') !== BUILD) {
+          this.lease.accepting = false
+          await container.destroy()
+          cold = true
+        }
+      }
       if (cold) {
+        this.lease.budget.house = 1
+        this.lease.budget.install = 1
         const interceptor = this.ctx.exports.Egress({ props: {} })
         for (const url of [endpoints.install, endpoints.chat]) {
           await container.interceptOutboundHttps(new URL(url).hostname, interceptor)
@@ -159,7 +204,8 @@ export class BobBox extends DurableObject {
       }
       this.lease.accepting = true
       if (warmOnly) return true
-      const files = await this.ctx.storage.get('workspace')
+      const files = isolated ? undefined : await this.ctx.storage.get('workspace')
+      const log = isolated ? undefined : await this.ctx.storage.get('home-v1')
       const lease = {
         token: alias,
         refreshToken: '',
@@ -168,10 +214,18 @@ export class BobBox extends DurableObject {
       }
       const r = await container.getTcpPort(8080).fetch('http://box/turn', {
         method: 'POST',
-        body: JSON.stringify({ prompt, history, lease, files, hint: imageHint(prompt) }),
+        body: JSON.stringify({
+          prompt,
+          history,
+          lease,
+          files,
+          log,
+          isolated,
+          hint: imageHint(prompt, history),
+        }),
         signal: AbortSignal.timeout(58000),
       })
-      const result = await readJSON(r, 3200000)
+      const result = await readJSON(r, 3900000)
       const images = Array.isArray(result.images)
         ? result.images.slice(0, 2).map(pngBytes).filter(Boolean)
         : []
@@ -182,11 +236,23 @@ export class BobBox extends DurableObject {
         reply.includes(alias)
       )
         throw Error('Incomplete turn')
+      const meta = {
+        mode: result.mode,
+        reason: result.reason,
+        seen: result.seen,
+        logSize: result.homeLog?.length,
+        tools: result.tools,
+      }
+      if (isolated) return { reply, images, meta }
+      if (typeof result.homeLog === 'string' && result.homeLog.length <= 500000)
+        await this.ctx.storage.put('home-v1', result.homeLog)
+      await this.ctx.storage.put('last-success', { ...meta, ts: Date.now(), images: images.length })
       const saved = snapshot(result.files)
       if (saved) await this.ctx.storage.put('workspace', saved)
       return { reply, images }
     } finally {
       this.lease = null
+      release()
     }
   }
 }
@@ -199,8 +265,11 @@ export default class Runtime extends WorkerEntrypoint {
     if (!active(this.env.SESSION)) return false
     return this.env.BOX.getByName(BOX_NAME).ensureReady()
   }
-  async turn(prompt, history) {
+  async health() {
+    return this.env.BOX.getByName(BOX_NAME).health()
+  }
+  async turn(prompt, history, isolated = false) {
     if (!active(this.env.SESSION) || !visible(prompt, MAX_PROMPT)) throw Error('Room unavailable')
-    return this.env.BOX.getByName(BOX_NAME).run(prompt, history)
+    return this.env.BOX.getByName(BOX_NAME).run(prompt, history, false, isolated)
   }
 }

@@ -230,3 +230,77 @@ article.bob img {
   border-radius: 12px;
   background: #fff;
 }
+
+.markdown {
+  white-space: normal;
+}
+.markdown > :first-child {
+  margin-top: 0;
+}
+.markdown > :last-child {
+  margin-bottom: 0;
+}
+.markdown :is(p, pre, blockquote, table, ul, ol) {
+  margin-block: 0.75em;
+}
+.markdown :is(ul, ol) {
+  padding-left: 1.65em;
+}
+.markdown li + li {
+  margin-top: 0.35em;
+}
+.markdown :is(h1, h2, h3, h4, h5, h6) {
+  font-size: 1.08em;
+  line-height: 1.35;
+  letter-spacing: normal;
+  margin: 1.1em 0 0.5em;
+}
+.markdown h1 {
+  font-size: 1.4em;
+}
+.markdown h2 {
+  font-size: 1.2em;
+}
+.markdown a {
+  color: #186340;
+  text-underline-offset: 0.18em;
+}
+.markdown blockquote {
+  border-left: 3px solid #9dbda5;
+  color: #405d48;
+  margin-inline: 0;
+  padding-left: 1em;
+}
+.markdown code {
+  font: 0.9em/1.5 ui-monospace, monospace;
+  background: #e8efe8;
+  border-radius: 4px;
+  padding: 0.12em 0.3em;
+}
+.markdown pre,
+.markdown table {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.markdown pre {
+  padding: 14px 16px;
+  color: #eef7ef;
+  background: #1c3024;
+  border-radius: 12px;
+}
+.markdown pre code {
+  background: none;
+  padding: 0;
+}
+.markdown table {
+  display: block;
+  width: fit-content;
+  border-collapse: collapse;
+}
+.markdown :is(th, td) {
+  border: 1px solid #cdd7cd;
+  padding: 0.3em 0.65em;
+}
+.markdown th {
+  background: #e8efe8;
+}

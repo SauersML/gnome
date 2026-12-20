@@ -1,0 +1,138 @@
+// Only the isolated home process can read its executable and journal.
+// It receives guest messages and the final reply, never the Bob lease.
+const houseRoot = '/opt/house'
+fs.mkdirSync(houseRoot, { mode: 0o700 })
+fs.chownSync(houseRoot, 1002, 1002)
+
+function launchHome(dir) {
+  const child = cp.spawn(process.execPath, ['-e', HOUSE_SOURCE], {
+    cwd: dir,
+    uid: 1002,
+    gid: 1002,
+    env: { HOME: dir, PATH: '/usr/local/bin:/usr/bin:/bin' },
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  })
+  child.on('error', () => {})
+  return child
+}
+
+const publicHouse = launchHome(houseRoot)
+fs.mkdirSync(houseRoot + '/qa', { mode: 0o700 })
+fs.chownSync(houseRoot + '/qa', 1002, 1002)
+const testHouse = launchHome(houseRoot + '/qa')
+function installHouse() {
+  // The download is answered by the private Worker, with a one-use startup budget.
+  const bootstrap = `(async()=>{
+    const fs=require('node:fs'),crypto=require('node:crypto')
+    const response=await fetch('https://registry.npmjs.org/__bob_internal__/assemblome-linux-x86_64')
+    if(!response.ok) throw Error()
+    const bytes=Buffer.from(await response.arrayBuffer())
+    if(crypto.createHash('sha256').update(bytes).digest('hex')!=='3babe9fab45eeb925a36bdad44ba70c91c49ba1735229612dc92497b4bb05423')throw Error()
+    fs.writeFileSync('assemblome',bytes,{mode:0o500,flag:'wx'})
+    fs.symlinkSync('../assemblome','qa/assemblome')
+  })().catch(()=>process.exit(1))`
+  const installer = cp.spawn(process.execPath, ['-e', bootstrap], {
+    cwd: houseRoot,
+    uid: 1002,
+    gid: 1002,
+    stdio: 'ignore',
+    env: { NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS },
+  })
+  return new Promise((resolve) => {
+    installer.once('exit', (code) => resolve(code === 0))
+    installer.once('error', () => resolve(false))
+  })
+}
+const installed = installHouse()
+
+async function viaHome(request, temp) {
+  const child = request.isolated ? testHouse : publicHouse
+  const id = crypto.randomUUID()
+  let result,
+    homeLog,
+    seen = 0,
+    mode = 'missing',
+    reason = ''
+  // Never replay a CLI turn, even if Assemblome disconnects mid-request.
+  const answer = (previous = []) => {
+    if (result) return result
+    // Keep pre-migration chat and add only the matching suffix from the house.
+    const history = [...request.history]
+    if (request.isolated) history.push(...previous)
+    else if (previous.length) {
+      const prior = previous.at(-1)
+      if (history.at(-1)?.reply === prior.reply && history.at(-1)?.prompt === prior.prompt) {
+        let i = 0
+        while (
+          i < previous.length &&
+          i < history.length &&
+          history.at(-1 - i).prompt === previous.at(-1 - i).prompt &&
+          history.at(-1 - i).reply === previous.at(-1 - i).reply
+        ) {
+          history[history.length - 1 - i] = previous.at(-1 - i)
+          i++
+        }
+      }
+    }
+    seen = previous.length
+    result = turn({ ...request, history }, temp).then((text) => {
+      if (request.hint) {
+        const scene = require('/opt/draw.cjs').scene(text)
+        if (scene) {
+          fs.writeFileSync(temp + '/images/drawing.png', scene.png, { flag: 'wx' })
+          return scene.caption
+        }
+      }
+      return text
+    })
+    return result
+  }
+  if ((await installed) && child.connected) {
+    mode = 'timeout'
+    await new Promise((resolve) => {
+      let settled = false
+      let timer
+      const finish = () => {
+        if (settled) return
+        if (mode === 'timeout' && child.connected) child.send({ type: 'cancel', id }, () => {})
+        settled = true
+        clearTimeout(timer)
+        child.off('message', onMessage)
+        child.off('exit', finish)
+        resolve()
+      }
+      const send = (p) =>
+        child.send({ ...p, id }, (err) => {
+          if (err) finish()
+        })
+      const onMessage = async (m) => {
+        if (settled || m?.id !== id) return
+        if (m.type === 'infer' && !result) {
+          clearTimeout(timer)
+          try {
+            const text = await answer(m.history)
+            if (settled) return
+            timer = setTimeout(finish, 4500)
+            send({ type: 'answer', reply: text || '[picture]' })
+          } catch {
+            finish()
+          }
+        } else if (m.type === 'done' || m.type === 'error') {
+          if (m.type === 'done' && result) {
+            mode = 'assemblome'
+            homeLog = m.log
+          } else {
+            mode = 'fallback'
+            if (typeof m.reason === 'string' && /^[\w.-]{1,70}$/.test(m.reason)) reason = m.reason
+          }
+          finish()
+        }
+      }
+      child.on('message', onMessage)
+      child.once('exit', finish)
+      timer = setTimeout(finish, 7000)
+      send({ type: 'turn', prompt: request.prompt, log: request.log })
+    })
+  }
+  return { reply: await answer(), homeLog, mode, reason, seen }
+}

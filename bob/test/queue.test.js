@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { initRoom, enqueue, takeNext, complete } from '../queue.js'
+import { initRoom, enqueue, takeNext, complete, wakePending, dispatchBatch } from '../queue.js'
 import { historyPage } from '../history.js'
 import { pngBytes, snapshot } from '../runner/artifacts.js'
 
@@ -61,4 +61,148 @@ test('reject active formats, oversized and invalid payloads and checkpoint paths
   assert.deepEqual(snapshot([{ name: 'example.txt', data: 'eA==', junk: 3 }]), [
     { name: 'example.txt', data: 'eA==' },
   ])
+})
+
+test('one batch preserves every guest message and stores a single reply', (t) => {
+  const sql = db(t)
+  for (const message of ['hello', 'can you show me a picture of a flower?', 'hi'])
+    enqueue(sql, message, message, {}, 1)
+  const task = takeNext(sql)
+  assert.deepEqual(task.ids, [2, 3, 4])
+  assert.deepEqual(JSON.parse(task.prompt.split('\n')[1]), [
+    'hello',
+    'can you show me a picture of a flower?',
+    'hi',
+  ])
+  enqueue(sql, 'later', 'more', {}, 2)
+  complete(sql, task.id, { reply: 'Here', images: [new Uint8Array([1])] }, task.ids)
+  const rows = historyPage(sql).turns
+  assert.deepEqual(
+    rows.map((t) => t.status),
+    ['done', 'grouped', 'grouped', 'done', 'queued'],
+  )
+  assert.deepEqual(
+    rows.map((t) => t.images),
+    [0, 0, 0, 1, 0],
+  )
+  const later = takeNext(sql)
+  assert.equal(later.prompt, 'later')
+  assert.deepEqual(
+    later.history.map((t) => t.prompt),
+    rows.slice(0, 4).map((t) => t.prompt),
+  )
+})
+
+test('batch limits never truncate a message or skip a long prompt', (t) => {
+  const sql = db(t)
+  const long = 'a'.repeat(1600)
+  for (const text of ['a', long, 'b']) enqueue(sql, text, text, {}, 1)
+  for (const text of ['a', long, 'b']) {
+    const task = takeNext(sql)
+    assert.equal(task.prompt, text)
+    complete(sql, task.id, { reply: 'ok' }, task.ids)
+  }
+})
+
+function clockedStorage(t) {
+  let alarm = null
+  return {
+    sql: db(t),
+    transactionSync: (run) => run(),
+    getAlarm: async () => alarm,
+    setAlarm: async (at) => {
+      alarm = at
+    },
+    deleteAlarm: async () => {
+      alarm = null
+    },
+  }
+}
+
+test('bursts share one timer and more guests arriving during dispatch get a fresh wake', async (t) => {
+  const storage = clockedStorage(t)
+  const { sql } = storage
+  for (let i = 0; i < 9; i++) {
+    enqueue(sql, String(i), 'visitor' + i, {}, 1)
+    const previous = await storage.getAlarm()
+    await wakePending(storage)
+    if (previous !== null) assert.equal(await storage.getAlarm(), previous)
+  }
+  const calls = []
+  const runner = {
+    async turn(prompt) {
+      calls.push(JSON.parse(prompt.split('\n')[1]))
+      if (calls.length === 1) {
+        const guard = await storage.getAlarm()
+        enqueue(sql, 'arrived during processing', 'extra', {}, 2)
+        await wakePending(storage)
+        assert.equal(await storage.getAlarm(), guard)
+      }
+      return { reply: 'ok' }
+    },
+  }
+  await dispatchBatch(storage, runner)
+  assert.ok((await storage.getAlarm()) <= Date.now())
+  await dispatchBatch(storage, runner)
+  assert.deepEqual(calls, [
+    ['0', '1', '2', '3', '4', '5', '6', '7'],
+    ['8', 'arrived during processing'],
+  ])
+  assert.equal(await storage.getAlarm(), null)
+  assert.equal(historyPage(sql).turns.filter((t) => t.reply === 'ok').length, 2)
+})
+
+test('a missing alarm is repaired and interrupted submissions never run twice', async (t) => {
+  const storage = clockedStorage(t)
+  const { sql } = storage
+  enqueue(sql, 'first', 'first', {}, 1)
+  enqueue(sql, 'second', 'second', {}, 1)
+  takeNext(sql)
+  enqueue(sql, 'third', 'third', {}, 1)
+  await wakePending(storage, 0)
+  assert.ok(Number.isFinite(await storage.getAlarm()))
+  const calls = []
+  await dispatchBatch(storage, {
+    turn: async (prompt) => {
+      calls.push(prompt)
+      return { reply: 'new' }
+    },
+  })
+  assert.deepEqual(calls, ['third'])
+  const turns = historyPage(sql).turns
+  assert.deepEqual(
+    turns.map((t) => t.status),
+    ['done', 'failed', 'failed', 'done'],
+  )
+  assert.deepEqual(
+    turns.map((t) => t.prompt),
+    ['Hi', 'first', 'second', 'third'],
+  )
+  assert.equal(await storage.getAlarm(), null)
+})
+
+test('failure to arm the watchdog leaves the whole batch available', async (t) => {
+  const storage = clockedStorage(t)
+  enqueue(storage.sql, 'test', 'first', {}, 1)
+  storage.setAlarm = async () => {
+    throw Error('write failed')
+  }
+  await assert.rejects(dispatchBatch(storage, {}), /write failed/)
+  assert.equal(historyPage(storage.sql).turns.at(-1).status, 'queued')
+})
+
+test('a shared answer consumes a single daily turn, including pre-deploy batches', (t) => {
+  const sql = db(t)
+  enqueue(sql, 'a', 'x', {}, 1)
+  enqueue(sql, 'b', 'x', {}, 1)
+  const batch = takeNext(sql)
+  complete(sql, batch.id, { reply: 'both' }, batch.ids)
+  for (let i = 0; i < 98; i++) {
+    const time = (i + 1) * 61000
+    assert.equal(enqueue(sql, 'hey', 'x', {}, time).status, 202)
+    complete(sql, takeNext(sql).id, { reply: 'hey' })
+  }
+  assert.equal(enqueue(sql, '100th turn', 'x', {}, 6100000).status, 202)
+  assert.equal(enqueue(sql, 'over', 'y', {}, 6100000).status, 429)
+  assert.equal(enqueue(sql, 'new day', 'x', {}, 86400001).status, 202)
 })

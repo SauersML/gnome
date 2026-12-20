@@ -1,9 +1,11 @@
-import { initRoom, enqueue, takeNext, complete } from './queue.js'
+import { initRoom, enqueue, wakePending, dispatchBatch } from './queue.js'
 import { cursorFor, historyPage } from './history.js'
 import { DurableObject } from 'cloudflare:workers'
 import page from './index.html'
 import style from './room.css'
 import client from './client.txt'
+import markdown from './node_modules/markdown-it/dist/browser/markdown-it.umd.min.js' with { type: 'text' }
+import license from './node_modules/markdown-it/LICENSE' with { type: 'text' }
 import { visible, accepts, readJSON, MAX_PROMPT } from './room.js'
 
 const headers = {
@@ -20,6 +22,7 @@ const assets = new Map([
   ['/bob', [page, 'text/html']],
   ['/bob/', [page, 'text/html']],
   ['/bob/room.css', [style, 'text/css']],
+  ['/bob/markdown-it.js', ['/*!\n' + license + '\n*/\n' + markdown, 'text/javascript']],
   ['/bob/client.js', [client, 'text/javascript']],
 ])
 
@@ -28,6 +31,8 @@ export class PublicRoom extends DurableObject {
     super(ctx, env)
     this.sql = ctx.storage.sql
     initRoom(this.sql)
+    // Repair missing wakes on a cold start, even if the next visitor only reads.
+    ctx.blockConcurrencyWhile(() => wakePending(ctx.storage, 0))
   }
   state(cursor) {
     return historyPage(this.sql, cursor)
@@ -39,26 +44,15 @@ export class PublicRoom extends DurableObject {
     )
   }
   async ask(prompt, key, cursor) {
-    // Arrange a durable wake before accepting work, even if the sender disconnects.
-    await this.ctx.storage.setAlarm(Date.now())
-    return this.ctx.storage.transactionSync(() => enqueue(this.sql, prompt, key, cursor))
+    const result = this.ctx.storage.transactionSync(() => enqueue(this.sql, prompt, key, cursor))
+    if (result.status === 202) await wakePending(this.ctx.storage)
+    return result
   }
   async alarm() {
     if (this.running) return
     this.running = true
     try {
-      const task = this.ctx.storage.transactionSync(() => takeNext(this.sql))
-      if (!task) return
-      await this.ctx.storage.setAlarm(Date.now() + 110000)
-      try {
-        const result = await this.env.RUNNER.turn(task.prompt, task.history)
-        this.ctx.storage.transactionSync(() => complete(this.sql, task.id, result))
-      } catch {
-        this.sql.exec("UPDATE turns SET status='failed' WHERE id=?", task.id)
-      }
-      if (this.sql.exec("SELECT id FROM turns WHERE status='queued' LIMIT 1").toArray().length)
-        await this.ctx.storage.setAlarm(Date.now())
-      else await this.ctx.storage.deleteAlarm()
+      await dispatchBatch(this.ctx.storage, this.env.RUNNER)
     } finally {
       this.running = false
     }

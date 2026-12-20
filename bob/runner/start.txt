@@ -10,6 +10,7 @@ fs.writeFileSync('/opt/draw.cjs', DRAW_SOURCE, { mode: 0o444 })
 const integrity =
   'cVVYYIs2od5bETiXZJt9T0rru2eVXUS/8Jjv4Z+LlvHYq4o39hDrBuYAc+eZz+fMssdjXL4gqTdQk9nNq8Ie/A=='
 process.setgroups([])
+// HOME_BRIDGE
 // Unpack only the verified CLI, owned by a different unprivileged UID.
 // The long-running supervisor and all generated shell commands run as 1000.
 const installDir = '/opt/bob-cli'
@@ -46,11 +47,14 @@ async function install() {
   stage = 'unpack'
   unpack.stdin.end(buf)
   if (!(await unpacked)) throw Error()
+  await installed
   stage = 'ready'
-  setImmediate(()=>global.gc?.())
+  setImmediate(() => global.gc?.())
   return true
 }
-async function turn({ prompt, history, lease, hint }, temp) {
+async function turn({ prompt, history, lease, hint, isolated }, temp) {
+  const cwd = isolated ? temp + '/work' : home + '/work'
+  if (isolated) fs.mkdirSync(cwd)
   const settings = temp + '/.bob/settings'
   fs.mkdirSync(settings, { recursive: true })
   fs.mkdirSync(temp + '/images')
@@ -148,7 +152,7 @@ async function turn({ prompt, history, lease, hint }, temp) {
       : prompt
     await rpc('session/prompt', {
       sessionId,
-      prompt: [{ type: 'text', text: hint + message }],
+      prompt: [{ type: 'text', text: hint || message }],
     })
     stage = text ? 'done' : 'empty'
     return text
@@ -163,6 +167,7 @@ async function turn({ prompt, history, lease, hint }, temp) {
 http
   .createServer(async (req, res) => {
     if (req.url === '/ready') {
+      res.setHeader('x-bob-build', BUILD)
       res.end(stage)
       return
     }
@@ -181,10 +186,10 @@ http
       req.setEncoding('utf8')
       for await (const part of req) {
         data += part
-        if (data.length > 1800000) throw Error()
+        if (data.length > 2300000) throw Error()
       }
       const request = JSON.parse(data)
-      if (!restored) {
+      if (!restored && !request.isolated) {
         for (const item of request.files || []) {
           if (/^[a-zA-Z0-9_-][a-zA-Z0-9_. -]{0,99}$/.test(item.name))
             fs.writeFileSync(cwd + '/' + item.name, Buffer.from(item.data, 'base64'), {
@@ -194,9 +199,11 @@ http
         restored = true
       }
       temp = fs.mkdtempSync('/tmp/bob-')
-      let reply = ''
+      let reply = '',
+        details = {}
       try {
-        reply = await turn(request, temp)
+        details = await viaHome(request, temp)
+        reply = details.reply
       } catch {
         stage = 'failed'
       }
@@ -204,8 +211,10 @@ http
         (f) => f.data,
       )
       if (images.length && !reply) stage = 'empty'
-      const saved = files(cwd, /^[a-zA-Z0-9_-][a-zA-Z0-9_. -]{0,99}$/, 64, 1048576)
-      res.end(JSON.stringify({ reply, stage, tools, images, files: saved }))
+      const saved = request.isolated
+        ? []
+        : files(cwd, /^[a-zA-Z0-9_-][a-zA-Z0-9_. -]{0,99}$/, 64, 1048576)
+      res.end(JSON.stringify({ ...details, reply, stage, tools, images, files: saved }))
     } catch {
       res.end(JSON.stringify({ stage: 'failed' }))
     } finally {

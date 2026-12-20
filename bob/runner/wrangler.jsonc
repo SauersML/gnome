@@ -19,5 +19,8 @@
     },
   ],
   "observability": { "enabled": false },
-  "rules": [{ "type": "Text", "globs": ["**/*.txt"], "fallthrough": true }],
+  "rules": [
+    { "type": "Data", "globs": ["**/*.bin"], "fallthrough": true },
+    { "type": "Text", "globs": ["**/*.txt"], "fallthrough": true },
+  ],
 }

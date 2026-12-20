@@ -1,0 +1,246 @@
+// Runs under a separate uid inside the guest. The only model endpoint is
+// this loopback bridge. The IBM login never enters the house or its children.
+const fs = require('node:fs')
+const http = require('node:http')
+const { spawn } = require('node:child_process')
+const { randomBytes } = require('node:crypto')
+const { gzipSync, gunzipSync } = require('node:zlib')
+const { setTimeout: delay } = require('node:timers/promises')
+const home = process.cwd()
+const data = home + '/data'
+const logPath = data + '/history.log'
+const recipe = home + '/bob.json'
+const key = randomBytes(32).toString('hex')
+const options = {
+  cwd: home,
+  stdio: ['ignore', 'ignore', 'pipe'],
+  env: {
+    HOME: home,
+    PATH: '/usr/bin:/bin',
+    MODEL_FACTS: 'off',
+    OPENAI_COMPATIBLE_API_KEY: key,
+  },
+}
+process.umask(0o077)
+let host,
+  current,
+  restored = false
+
+function diagnose(child) {
+  let code = ''
+  child.stderr.on('data', (chunk) => {
+    const text = chunk.toString()
+    for (const [pattern, label] of [
+      [/permission denied|cannot write/i, 'permissions'],
+      [/no such file|not found/i, 'path'],
+      [/key-goes-to|address.*key/i, 'address'],
+      [/missing.*key|no key|key.*needed/i, 'key'],
+      [/invalid.*recipe|recipe.*error|unknown.*setting/i, 'recipe'],
+      [/connection refused|not running/i, 'connection'],
+      [/bad option|unknown option/i, 'args'],
+      [/openssl|libcrypto|libssl/i, 'ssl'],
+    ])
+      if (pattern.test(text)) code = '-' + label
+  })
+  return () => code
+}
+
+function checkpoint() {
+  try {
+    if (fs.statSync(logPath).size > 8 * 1024 * 1024) return
+    const encoded = gzipSync(fs.readFileSync(logPath)).toString('base64')
+    if (encoded.length <= 500000) return encoded
+  } catch {}
+}
+
+// Never forward agent instructions, internal notes, or tool traffic. Match
+// each completed guest turn in the history that Assemblome selected.
+function history(messages) {
+  const turns = []
+  let prompt
+  for (const { role, content } of messages) {
+    const text = Array.isArray(content)
+      ? content
+          .filter((part) => part.type === 'text')
+          .map((part) => part.text)
+          .join('')
+      : content
+    if (typeof text !== 'string') continue
+    if (role === 'user') {
+      const start = text.match(/\[bobchat:[0-9a-f]{32}\] ([^\n]*)/)
+      prompt = undefined
+      if (!start) continue
+      try {
+        const value = JSON.parse(start[1])
+        if (typeof value === 'string' && value.length <= 1600) prompt = value
+      } catch {}
+    } else if (role === 'assistant' && prompt) {
+      if (text.length <= 12000) turns.push({ prompt, reply: text })
+      prompt = undefined
+    }
+  }
+  let remaining = 20000
+  const recent = []
+  for (const item of turns.slice(-32).reverse()) {
+    remaining -= item.prompt.length + item.reply.length
+    if (remaining < 0) break
+    recent.unshift(item)
+  }
+  return recent
+}
+
+function answer(job, content) {
+  const { res, stream } = job
+  const common = { id: 'chatcmpl-' + job.tag, model: 'bob', created: Math.floor(Date.now() / 1000) }
+  const message = { role: 'assistant', content }
+  if (stream) {
+    const part = (delta, finish_reason) =>
+      'data: ' +
+      JSON.stringify({
+        ...common,
+        object: 'chat.completion.chunk',
+        choices: [{ index: 0, delta, finish_reason }],
+      }) +
+      '\n\n'
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.end(part(message, null) + part({}, 'stop') + 'data: [DONE]\n\n')
+  } else {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        ...common,
+        object: 'chat.completion',
+        choices: [{ index: 0, message, finish_reason: 'stop' }],
+      }),
+    )
+  }
+  job.stage = 'commit'
+}
+
+const bridge = http.createServer(async (req, res) => {
+  const reject = (status) => {
+    res.writeHead(status)
+    res.end()
+  }
+  if (req.headers.authorization !== 'Bearer ' + key) return reject(403)
+  if (req.method !== 'POST' || req.url !== '/v1/chat/completions') return reject(404)
+  const job = current
+  if (!job || job.res) return reject(409)
+  try {
+    let body = ''
+    req.setEncoding('utf8')
+    for await (const part of req) {
+      body += part
+      if (body.length > 2000000) return reject(413)
+    }
+    const { messages, stream } = JSON.parse(body)
+    if (job !== current || job.res || !Array.isArray(messages)) return reject(400)
+    // A resumed or background turn must never consume a fresh visitor's call.
+    if (!messages.some((m) => m.role === 'user' && JSON.stringify(m.content)?.includes(job.tag)))
+      return reject(409)
+    const past = history(messages)
+    job.res = res
+    job.stream = stream
+    job.stage = 'inference'
+    process.send({ type: 'infer', id: job.id, history: past })
+  } catch {
+    reject(400)
+  }
+})
+bridge.maxConnections = 8
+const listening = new Promise((resolve) => bridge.listen(0, '127.0.0.1', resolve))
+
+function finish(job, reason) {
+  if (current !== job) return
+  current = undefined
+  clearTimeout(job.timer)
+  if (reason) {
+    if (job.res && !job.res.writableEnded) job.res.destroy()
+    job.sender?.kill('SIGKILL')
+    process.send({ type: 'error', id: job.id, reason })
+  } else process.send({ type: 'done', id: job.id, log: checkpoint() })
+}
+
+async function start(job, { prompt, log }) {
+  await listening
+  if (!host) {
+    fs.mkdirSync(data, { recursive: true })
+    if (
+      !restored &&
+      !fs.existsSync(logPath) &&
+      typeof log === 'string' &&
+      log.length <= 500000 &&
+      log
+    ) {
+      const bytes = gunzipSync(Buffer.from(log, 'base64'), { maxOutputLength: 8 * 1024 * 1024 })
+      fs.writeFileSync(logPath, bytes, { flag: 'wx' })
+    }
+    restored = true
+    fs.writeFileSync(
+      recipe,
+      JSON.stringify({
+        name: 'bobchat',
+        agent: {
+          name: 'bob',
+          provider: 'openai-compatible',
+          model: 'bob',
+          baseUrl: 'http://127.0.0.1:' + bridge.address().port + '/v1',
+          modelWindowTokens: 65536,
+          maxTokens: 4096,
+          systemPrompt: 'You are Bob in the public bobchat room. Reply to the current guests.',
+          denyTools: ['run', 'job'],
+        },
+        modules: { fleet: false, fetch: false },
+        ownServers: 'none',
+      }),
+    )
+    const child = spawn(
+      home + '/assemblome',
+      ['--headless', '--data', data, '--recipe', recipe],
+      options,
+    )
+    const hostError = diagnose(child)
+    host = child
+    child.once('error', () => finish(job, 'launch'))
+    child.once('close', (code) => {
+      if (child !== host) return
+      host = undefined
+      if (current) finish(current, 'host-exit-' + Number(code) + hostError())
+    })
+    for (let i = 0; i < 100 && !fs.existsSync(data + '/ipc.sock'); i++) {
+      if (job !== current) return
+      await delay(40)
+    }
+    if (job !== current) return
+    if (!fs.existsSync(data + '/ipc.sock')) return finish(job, 'socket' + hostError())
+  }
+  // A single prefixed argument cannot become a slash command or a CLI flag.
+  const text = '[bobchat:' + job.tag + '] ' + JSON.stringify(prompt)
+  job.stage = 'send'
+  job.sender = spawn(home + '/assemblome', ['--data', data, 'send', text], options)
+  const senderError = diagnose(job.sender)
+  job.sender.once('error', () => finish(job, 'sender'))
+  job.sender.once('close', (code) => {
+    if (code === 0 && job.stage === 'commit') finish(job)
+    else finish(job, job.stage + '-exit-' + Number(code) + senderError())
+  })
+}
+
+process.on('message', (msg) => {
+  if (msg.type === 'turn') {
+    if (current) return process.send({ type: 'error', id: msg.id, reason: 'busy' })
+    const job = { id: msg.id, tag: randomBytes(16).toString('hex'), stage: 'start' }
+    current = job
+    job.timer = setTimeout(() => finish(job, job.stage + '-timeout'), 55000)
+    start(job, msg).catch(() => finish(job, 'start'))
+  } else if (current && current.id === msg.id) {
+    if (msg.type === 'cancel') finish(current, 'cancelled')
+    else if (msg.type === 'answer' && current.stage === 'inference')
+      answer(current, typeof msg.reply === 'string' ? msg.reply : '')
+  }
+})
+process.on('disconnect', () => {
+  current?.sender?.kill()
+  host?.kill()
+  process.exit()
+})
