@@ -20,6 +20,16 @@ export function initRoom(sql) {
   sql.exec('CREATE TABLE IF NOT EXISTS limits(k TEXT PRIMARY KEY, n INTEGER, until_ms INTEGER)')
 }
 
+// A repeated long paste can occupy the entire prompt budget. Keep the
+// existing messages, allow retries after failures and leave short chat alone.
+export function repeatedPaste(prompt, turns) {
+  if (prompt.length < 512) return false
+  const matches = turns.filter((t) => t.prompt === prompt && t.status !== 'failed')
+  return (
+    matches.some((t) => t.status === 'queued' || t.status === 'submitted') || matches.length >= 2
+  )
+}
+
 export function enqueue(sql, prompt, key, cursor, now = Date.now()) {
   sql.exec('DELETE FROM limits WHERE until_ms <= ?', now)
   const rules = [
@@ -82,6 +92,10 @@ export function takeNext(sql) {
   const ids = []
   let prompt = ''
   for (const turn of waiting) {
+    if (prompt.length >= 512 && turn.prompt === prompt) {
+      ids.push(turn.id)
+      continue
+    }
     const candidate = ids.length
       ? 'Answer these consecutive public chat messages together, in order. Different guests may be speaking.\n' +
         JSON.stringify(waiting.slice(0, ids.length + 1).map((row) => row.prompt))

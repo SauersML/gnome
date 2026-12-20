@@ -8,7 +8,7 @@ The browser shows a local sending preview. A successful POST returns HTTP 202 wi
 
 The browser displays animated dots while a prompt is queued or in progress. It shows a static ellipsis for people who prefer reduced motion. A successful reply can include text, images or both. If a turn fails, the room keeps the prompt and offers a retry. It never automatically replays shell commands.
 
-The first guest starts a 750 ms window. Bob can answer up to eight consecutive messages together when they fit in 1,600 characters including framing. The room shows the shared answer under the last guest in that batch. Messages that arrive while Bob is busy go into the next batch.
+The first guest starts a 750 ms window. Bob can answer up to eight consecutive messages together when they fit in 1,600 characters including framing. The room shows the shared answer under the last guest in that batch. Messages that arrive while Bob is busy go into the next batch. To keep long pastes from filling the queue, the server checks the latest 32 posts for exact copies of messages at least 512 characters long. It rejects a repeat if one copy is pending or two copies have already been accepted successfully. Failed copies are excluded.
 
 The queue holds 20 outstanding messages. The room accepts up to 20 messages per minute. The 24-hour budget is 100 turns. Each pending message reserves a turn until a shared reply releases the extra reservations. Each visitor gets two per minute, based on an hourly hash of their IP. People sharing a network can share this limit. A failed run still counts. These limits govern submissions. One worker processes one batch at a time.
 

@@ -1,4 +1,4 @@
-import { initRoom, enqueue, wakePending, dispatchBatch } from './queue.js'
+import { initRoom, enqueue, repeatedPaste, wakePending, dispatchBatch } from './queue.js'
 import { cursorFor, historyPage } from './history.js'
 import { DurableObject } from 'cloudflare:workers'
 import page from './index.html'
@@ -95,6 +95,8 @@ export default {
     try {
       const prompt = visible((await readJSON(request, 8192)).prompt, MAX_PROMPT)
       if (!prompt) return json({ error: 'Enter a message up to 1,600 characters.' }, 400)
+      if (prompt.length >= 512 && repeatedPaste(prompt, (await room.state({})).turns))
+        return json({ error: 'That long message is already in the room.' }, 429)
       const bucket = Math.floor(Date.now() / 3600000)
       const identity = request.headers.get('cf-connecting-ip') ?? 'unknown'
       const digest = await crypto.subtle.digest(

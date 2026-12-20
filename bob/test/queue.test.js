@@ -1,7 +1,15 @@
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { initRoom, enqueue, takeNext, complete, wakePending, dispatchBatch } from '../queue.js'
+import {
+  repeatedPaste,
+  initRoom,
+  enqueue,
+  takeNext,
+  complete,
+  wakePending,
+  dispatchBatch,
+} from '../queue.js'
 import { historyPage } from '../history.js'
 import { pngBytes, snapshot } from '../runner/artifacts.js'
 
@@ -205,4 +213,25 @@ test('a shared answer consumes a single daily turn, including pre-deploy batches
   assert.equal(enqueue(sql, '100th turn', 'x', {}, 6100000).status, 202)
   assert.equal(enqueue(sql, 'over', 'y', {}, 6100000).status, 429)
   assert.equal(enqueue(sql, 'new day', 'x', {}, 86400001).status, 202)
+})
+
+test('identical long pastes share one answer without hiding any guest', (t) => {
+  const sql = db(t)
+  const paste = 'a'.repeat(1566)
+  enqueue(sql, paste, 'x', {}, 1)
+  assert.equal(repeatedPaste(paste, historyPage(sql).turns), true)
+  enqueue(sql, paste, 'y', {}, 2)
+  enqueue(sql, 'hey', 'z', {}, 3)
+  const task = takeNext(sql)
+  assert.equal(task.prompt, paste)
+  assert.deepEqual(task.ids, [2, 3])
+  complete(sql, task.id, { reply: 'ok' }, task.ids)
+  const turns = historyPage(sql).turns
+  assert.deepEqual(
+    turns.map((t) => t.prompt),
+    ['Hi', paste, paste, 'hey'],
+  )
+  assert.equal(repeatedPaste(paste, turns), true)
+  assert.equal(repeatedPaste('hey', turns), false)
+  assert.equal(repeatedPaste(paste, [{ prompt: paste, status: 'failed' }]), false)
 })
