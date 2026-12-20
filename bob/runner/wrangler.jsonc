@@ -5,7 +5,10 @@
   "workers_dev": false,
   "routes": [],
   "preview_urls": false,
-  "durable_objects": { "bindings": [{ "name": "BOX", "class_name": "BobBox" }] },
+  "durable_objects": {
+    "code_update_strategy": { "mode": "immediate" },
+    "bindings": [{ "name": "BOX", "class_name": "BobBox" }],
+  },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BobBox"] }],
   "containers": [
     {

@@ -22,3 +22,11 @@ test('fail closed on invalid or expiring sessions', () => {
   assert.equal(active(value(-1)), false)
   for (const v of [undefined, '', '{}', 'null', 'invalid']) assert.equal(active(v), false)
 })
+
+test('ordinary chat is free of drawing instructions and image requests get the helper', async () => {
+  const { imageHint } = await import('../runner/prompt.js')
+  for (const message of ['who are you', 'sup bob', 'What is the capital of France?'])
+    assert.equal(imageHint(message), '')
+  for (const message of ['Draw a bird', 'Make an image', 'plot a sine wave'])
+    assert.match(imageHint(message), /BOB_IMAGES/)
+})

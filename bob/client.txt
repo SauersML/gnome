@@ -31,13 +31,12 @@ function reply(turn) {
   if (turn.status === 'queued' || turn.status === 'submitted') {
     const node = document.createElement('p')
     node.className = 'progress'
-    node.textContent =
-      turn.status === 'queued' ? 'Queued' : 'Sent to the runner · waiting for a response'
+    node.textContent = '...'
     pending.set(turn.id, { node, status: turn.status })
     return node
   }
   if (turn.status === 'failed')
-    return card('failed', 'No reply', 'This request ended without a response.')
+    return card('failed', 'Bob couldn’t reply', 'Please try again.')
   const node = card('bob', 'Bob', turn.reply)
   for (let i = 0; i < turn.images; i++) {
     const img = document.createElement('img')
@@ -131,7 +130,7 @@ form.addEventListener('submit', async (e) => {
   if (button.disabled) return
   const prompt = input.value
   sending = true
-  const preview = card('user', 'Guest · Sending…', prompt)
+  const preview = card('user', 'Guest', prompt)
   element('empty').hidden = true
   thread.append(preview)
   window.scrollTo(0, document.body.scrollHeight)

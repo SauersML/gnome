@@ -144,14 +144,14 @@ test('queued post, dispatch and reply with a drawing replace each other in place
   assert.equal(ids.thread.children.at(-1).children[1].text, turn.prompt)
   accept(Response.json({ online: true, turns: [turn] }, { status: 202 }))
   await sending
-  assert.equal(ids.thread.children.at(-1).textContent, 'Queued')
+  assert.equal(ids.thread.children.at(-1).textContent, '...')
   ids.prompt.value = 'another'
   ids.prompt.input()
   assert.equal(ids.button.disabled, false)
   turn.status = 'submitted'
   context.fetch = async () => Response.json({ online: true, turns: [turn] })
   await context.sync()
-  assert.match(ids.thread.children.at(-1).textContent, /Sent to the runner/)
+  assert.equal(ids.thread.children.at(-1).textContent, '...')
   turn.status = 'done'
   turn.images = 1
   turn.reply = 'Here'

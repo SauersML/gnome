@@ -1,3 +1,4 @@
+import { imageHint } from './prompt.js'
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers'
 import start from './start.txt'
 import draw from './draw.txt'
@@ -86,9 +87,12 @@ export class BobBox extends DurableObject {
   }
   async alarm() {
     const container = this.ctx.container
-    if (!container.running) return
     if (!active(this.env.SESSION, 0)) {
-      await container.destroy()
+      if (container.running) await container.destroy()
+      return
+    }
+    if (!container.running) {
+      await this.ensureReady()
       return
     }
     await container.setInactivityTimeout(SIX_HOURS)
@@ -98,13 +102,28 @@ export class BobBox extends DurableObject {
     const expiry = JSON.parse(this.env.SESSION).until * 1000
     await this.ctx.storage.setAlarm(Math.min(expiry, Date.now() + 3 * 3600000))
   }
-  async run(prompt, history) {
+  async ensureReady() {
+    const c = this.ctx.container
+    if (this.lease) return this.lease.accepting && c.running
+    if (c.running) {
+      try {
+        const port = c.getTcpPort(8080)
+        const r = await port.fetch('http://box/ready', { signal: AbortSignal.timeout(2000) })
+        if ((await r.text()) === 'ready') return true
+      } catch {}
+      if (this.lease) return this.lease.accepting
+    }
+    if (this.lease) return this.lease.accepting
+    return this.run('', [], true)
+  }
+  async run(prompt, history, warmOnly = false) {
     if (this.lease) throw Error('Busy')
     const container = this.ctx.container
     const alias = crypto.randomUUID()
     const cold = !container.running
     this.lease = {
       alias,
+      accepting: !cold,
       until: Date.now() + 95000,
       budget: { install: cold ? 1 : 0, chat: 16, info: 8 },
     }
@@ -115,7 +134,7 @@ export class BobBox extends DurableObject {
           await container.interceptOutboundHttps(new URL(url).hostname, interceptor)
         }
         container.start({
-          entrypoint: ['/usr/local/bin/node', '-e', entry],
+          entrypoint: ['/usr/local/bin/node', '--expose-gc', '-e', entry],
           env: { NODE_EXTRA_CA_CERTS: '/etc/cloudflare/certs/cloudflare-containers-ca.crt' },
           enableInternet: false,
         })
@@ -124,7 +143,7 @@ export class BobBox extends DurableObject {
       await this.schedule()
       let ready = false
       for (let i = 0; i < 45; i++) {
-        await new Promise((res) => setTimeout(res, 500))
+        if (i || cold) await new Promise((res) => setTimeout(res, 500))
         if (!container.running) break
         try {
           const r = await container.getTcpPort(8080).fetch('http://box/ready')
@@ -138,7 +157,9 @@ export class BobBox extends DurableObject {
         await container.destroy()
         throw Error('Sandbox unavailable')
       }
-      const files = cold ? await this.ctx.storage.get('workspace') : undefined
+      this.lease.accepting = true
+      if (warmOnly) return true
+      const files = await this.ctx.storage.get('workspace')
       const lease = {
         token: alias,
         refreshToken: '',
@@ -147,7 +168,7 @@ export class BobBox extends DurableObject {
       }
       const r = await container.getTcpPort(8080).fetch('http://box/turn', {
         method: 'POST',
-        body: JSON.stringify({ prompt, history, lease, files }),
+        body: JSON.stringify({ prompt, history, lease, files, hint: imageHint(prompt) }),
         signal: AbortSignal.timeout(58000),
       })
       const result = await readJSON(r, 3200000)
@@ -174,11 +195,12 @@ export default class Runtime extends WorkerEntrypoint {
   fetch() {
     return deny(404)
   }
-  ready() {
-    return active(this.env.SESSION)
+  async ready() {
+    if (!active(this.env.SESSION)) return false
+    return this.env.BOX.getByName(BOX_NAME).ensureReady()
   }
   async turn(prompt, history) {
-    if (!this.ready() || !visible(prompt, MAX_PROMPT)) throw Error('Room unavailable')
+    if (!active(this.env.SESSION) || !visible(prompt, MAX_PROMPT)) throw Error('Room unavailable')
     return this.env.BOX.getByName(BOX_NAME).run(prompt, history)
   }
 }

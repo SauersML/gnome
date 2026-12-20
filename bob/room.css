@@ -203,10 +203,21 @@ article b {
 }
 
 .progress {
-  color: #536759;
-  font-size: 14px;
-  margin: -16px 0 24px;
-  text-align: right;
+  align-self: flex-start;
+  width: fit-content;
+  color: #395642;
+  margin: -12px 0 24px;
+  font: bold 24px/1 monospace;
+  letter-spacing: 2px;
+  animation: typing 1.2s steps(1, end) infinite;
+}
+@keyframes typing {
+  0% { clip-path: inset(0 66.67% 0 0); }
+  33% { clip-path: inset(0 33.33% 0 0); }
+  66%, 100% { clip-path: inset(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .progress { animation: none; }
 }
 article.failed {
   color: #8a422a;

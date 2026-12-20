@@ -47,9 +47,10 @@ async function install() {
   unpack.stdin.end(buf)
   if (!(await unpacked)) throw Error()
   stage = 'ready'
+  setImmediate(()=>global.gc?.())
   return true
 }
-async function turn({ prompt, history, lease }, temp) {
+async function turn({ prompt, history, lease, hint }, temp) {
   const settings = temp + '/.bob/settings'
   fs.mkdirSync(settings, { recursive: true })
   fs.mkdirSync(temp + '/images')
@@ -139,8 +140,6 @@ async function turn({ prompt, history, lease }, temp) {
     stage = 'session'
     const { sessionId } = await rpc('session/new', { cwd, mcpServers: [] })
     stage = 'prompt'
-    const instructions =
-      'This is one public, shared workspace. To show images in chat create up to two PNG files under $BOB_IMAGES during this turn. Use Node and the built-in drawing helper. Example: const c=require("/opt/draw.cjs")(640,480,"#ffffff"); c.circle(250,200,60,"#3377ff"); c.save("drawing.png"). Methods are pixel(x,y,color), rect(x,y,w,h,color), circle(x,y,r,color), line(x,y,x2,y2,color,width), save(name). Use six-digit hex or [r,g,b] colors. PNGs must be RGB/RGBA 8 bit, no interlacing, up to 1280 by 1280 and 512 KiB each. Chat automatically displays the images. Give a short caption, no file links. Use the working directory for shared files.\n'
     const message = history.length
       ? 'Previous exchanges in this public room, in JSON:\n' +
         JSON.stringify(history) +
@@ -149,7 +148,7 @@ async function turn({ prompt, history, lease }, temp) {
       : prompt
     await rpc('session/prompt', {
       sessionId,
-      prompt: [{ type: 'text', text: instructions + message }],
+      prompt: [{ type: 'text', text: hint + message }],
     })
     stage = text ? 'done' : 'empty'
     return text
