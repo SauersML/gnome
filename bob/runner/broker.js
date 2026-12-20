@@ -2,7 +2,7 @@ import { publicCalls } from '../activity.js'
 import recovery from './recovery.txt'
 import ban from './ban.txt'
 import calls from './calls.txt'
-import { withOwnerNote } from './operator.js'
+import { withOwnerNote, decisionPrompt } from './operator.js'
 import { imageHint } from './prompt.js'
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers'
 import start from './start.txt'
@@ -292,6 +292,8 @@ export class BobBox extends DurableObject {
       return { reply, images, calls, bans, interrupted: result.interrupted === true }
     } catch (error) {
       if (turnId) await this.ctx.storage.put('last-failure', { turnId, phase, elapsed: Date.now() - started })
+      // Only startup failures guarantee the CLI never received a request.
+      if (phase === 'startup' && !warmOnly) return { notStarted: true }
       throw error
     } finally {
       this.lease = null
@@ -314,12 +316,10 @@ export default class Runtime extends WorkerEntrypoint {
   async activity() {
     return this.env.BOX.getByName(BOX_NAME).activity()
   }
-  async decide(posts) {
+  async decide(posts, reported = false) {
     if (!active(this.env.SESSION) || !Array.isArray(posts) || !posts.length || posts.length > 12)
       throw Error('Decision unavailable')
-    const prompt = 'Bob, this turn is for your own ban decision. Read the preceding guest posts. ' +
-      'Use ban_ip GUEST_ID for each guest you choose and briefly confirm. ' +
-      'Only if nothing bad is happening, reply exactly "No ban."'
+    const prompt = decisionPrompt(reported === true)
     return this.env.BOX.getByName(BOX_NAME).run(prompt, posts, false, { decision: true })
   }
   async turn(prompt, history, options = {}) {

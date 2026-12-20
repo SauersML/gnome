@@ -42,7 +42,7 @@ const mark = /\p{M}/u
 // Anchor each match at the current offset. Only accept a whole word or a
 // sequence of complete slurs, including those pasted together with no spaces.
 const slur =
-  /(?:n+[i*]+g{2,}(?:[e*]+r+|a+)|f+[a*]+g+(?:[o*]+t+)?|k+i+k+e+|c+h+i+n+k+|s+p+i+c+|w+e+t+b+a+c+k+|b+e+a+n+e+r+|r+a+g+h+e+a+d+|t+o+w+e+l+h+e+a+d+|t+r+a+n{2,}(?:y+|i+e+s+)|r+e+t+a+r+d+|d+y+k+e+)s*/y
+  /(?:n+[i*]+g{2,}(?:[e*]*r+|a+)|f+[a*]+g+(?:[o*]+t+)?|k+i+k+e+|c+h+i+n+k+|s+p+i+c+|w+e+t+b+a+c+k+|b+e+a+n+e+r+|r+a+g+h+e+a+d+|t+o+w+e+l+h+e+a+d+|t+r+a+n{2,}(?:y+|i+e+s+)|r+e+t+a+r+d+|d+y+k+e+)s*/y
 
 function ranges(text, firstOnly) {
   const units = []

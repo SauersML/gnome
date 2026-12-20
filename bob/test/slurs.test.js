@@ -12,6 +12,7 @@ test('long concatenated and plural room spam is blocked and redacted', () => {
 test('preserve surrounding Unicode and handle obfuscated attacks', () => {
   for (const s of [
     'n1gg3r',
+    'niggr',
     'ｎｉｇｇｅｒ',
     'N. I. G. G. E. R',
     'n\u200bigge\u0301r',

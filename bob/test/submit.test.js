@@ -173,3 +173,47 @@ test('a due decision cannot strand an interrupted chat or repeat a previous acti
   await dispatchBatch(state,runner)
   assert.equal(count,1)
 })
+
+test('offline and startup errors leave guests queued, but later errors never replay',async t=>{
+  const sql = setup(t)
+  const state = storage(sql)
+  let when
+  state.setAlarm = async at => {when = at}
+  submit(sql,'hello',guest,{})
+  for (const runner of [
+    {async ready(){return false}},
+    {async ready(){throw Error('offline')}},
+    {async ready(){return true},async turn(){return {notStarted:true}}},
+  ]) {
+    await dispatchBatch(state, runner)
+    assert.equal(historyPage(sql).turns[0].status,'queued')
+    assert.ok(when>Date.now())
+  }
+  await dispatchBatch(state,{async ready(){return true},async turn(){return {reply:'hello!'}}})
+  assert.equal(historyPage(sql).turns[0].status,'done')
+})
+
+test('private reports bring only the cited guest posts back to Bob once, even after a restart', async t=>{
+  const {reportPosts} = await import('../decisions.js')
+  const sql=setup(t)
+  const state=storage(sql)
+  const {id}=submit(sql,'hello',guest,{})
+  await dispatchBatch(state,{async turn(){return {reply:'hello!'}}})
+  assert.throws(()=>reportPosts(sql,['ban_ip 112233AA']))
+  reportPosts(sql,[id, id, 999])
+  await dispatchBatch(state,{async decide(){return {notStarted:true}}})
+  assert.equal(historyPage(sql).turns.length,1)
+  initRoom(sql)
+  let calls=0
+  const runner={async decide(posts,reported){
+    calls++
+    assert.equal(reported,true)
+    assert.deepEqual(posts,[{guest:guest.viewerId,prompt:'hello',alreadyBanned:false}])
+    return {reply:'No ban.'}
+  }}
+  await dispatchBatch(state,runner)
+  reportPosts(sql,[id])
+  await dispatchBatch(state,runner)
+  assert.equal(calls,1)
+  assert.equal(historyPage(sql).turns.at(-1).status,'no_ban')
+})

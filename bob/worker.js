@@ -4,7 +4,8 @@ import { submit } from './submit.js'
 import { publicTurn } from './moderation.js'
 import { initRoom, wakePending, dispatchBatch } from './queue.js'
 import { cursorFor, historyPage } from './history.js'
-import { DurableObject } from 'cloudflare:workers'
+import { reportPosts } from './decisions.js'
+import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers'
 import page from './index.html'
 import style from './room.css'
 import client from './client.txt'
@@ -72,6 +73,11 @@ export class PublicRoom extends DurableObject {
     if (result.status === 202) await wakePending(this.ctx.storage)
     return result
   }
+  async report(ids) {
+    this.ctx.storage.transactionSync(() => reportPosts(this.sql, ids))
+    if (!this.running) await this.ctx.storage.setAlarm(Date.now())
+    return this.sql.exec('SELECT id,pending FROM owner_reports ORDER BY id DESC LIMIT 12').toArray()
+  }
   async alarm() {
     if (this.running) return
     this.running = true
@@ -83,8 +89,13 @@ export class PublicRoom extends DurableObject {
   }
 }
 
-export default {
-  async fetch(request, env) {
+// Only authenticated service bindings can call report(). No public HTTP route.
+export default class RoomService extends WorkerEntrypoint {
+  async report(ids) {
+    return this.env.ROOM.getByName('public-v1').report(ids)
+  }
+  async fetch(request) {
+    const env = this.env
     const url = new URL(request.url)
     const path = url.pathname
     if (assets.has(path) && ['GET', 'HEAD'].includes(request.method)) {
@@ -139,5 +150,5 @@ export default {
     } catch {
       return json({ error: 'Unable to submit this message.' }, 400)
     }
-  },
+  }
 }

@@ -1,5 +1,5 @@
 import { initBans } from './bans.js'
-import { initDecisions, nextDecision, claimDecision, recordDecision, applyActions } from './decisions.js'
+import { initDecisions, nextDecision, claimDecision, restoreDecision, recordDecision, applyActions } from './decisions.js'
 import { publicCalls } from './activity.js'
 import { hasSlur } from './slurs.js'
 import { contextTurns } from './moderation.js'
@@ -144,12 +144,12 @@ export async function wakePending(storage, delay = 750) {
     .toArray()[0]
   if (!pending) {
     const next = nextDecision(storage.sql)
-    if (next && await storage.getAlarm() === null) await storage.setAlarm(next.due)
+    if (next && await storage.getAlarm() === null) await storage.setAlarm(Math.max(Date.now(), next.due))
     return
   }
   const alarm = await storage.getAlarm()
   const when = Date.now() + delay
-  if (alarm === null || (pending.status === 'queued' && alarm > when)) {
+  if (alarm === null || delay === 0 || (pending.status === 'queued' && alarm > when)) {
     await storage.setAlarm(when)
   }
 }
@@ -158,22 +158,39 @@ export async function dispatchBatch(storage, runner) {
   const { sql } = storage
   // Arm before claiming work so an alarm-write error leaves the prompts queued.
   await storage.setAlarm(Date.now() + WATCHDOG_MS)
+  // A cold or restarting container should not consume the backlog.
+  const waitForRunner = () => storage.setAlarm(Date.now() + 5000)
+  if (runner?.ready) {
+    let ready = false
+    try { ready = await runner.ready() } catch {}
+    if (!ready) return waitForRunner()
+  }
   // Recover an interrupted chat first, even if a decision is due.
   const interrupted = sql.exec("SELECT 1 FROM turns WHERE status='submitted' LIMIT 1").toArray().length
   const decision = interrupted ? null : storage.transactionSync(() => claimDecision(sql))
-  if (decision?.length) {
+  if (decision?.posts.length) {
     let result
     try {
-      result = await runner.decide(decision)
+      result = await runner.decide(decision.posts, decision.reported)
     } catch {
       result = {}
     }
+    if (result.notStarted) {
+      storage.transactionSync(() => restoreDecision(sql, decision))
+      return waitForRunner()
+    }
     storage.transactionSync(() => recordDecision(sql, result))
   }
-  const task = decision?.length ? null : storage.transactionSync(() => takeNext(sql))
+  const task = decision?.posts.length ? null : storage.transactionSync(() => takeNext(sql))
   if (task) {
     try {
       const result = await runner.turn(task.prompt, task.history, { turnId: task.id, speaker: task.speaker })
+      if (result.notStarted) {
+        storage.transactionSync(() => {
+          for (const id of task.ids) sql.exec("UPDATE turns SET status='queued' WHERE id=?", id)
+        })
+        return waitForRunner()
+      }
       storage.transactionSync(() => {
         complete(sql, task.id, { ...result, calls: applyActions(sql, result) }, task.ids)
       })
@@ -187,7 +204,7 @@ export async function dispatchBatch(storage, runner) {
     await storage.setAlarm(Date.now())
   else {
     const next = nextDecision(sql)
-    if (next) await storage.setAlarm(next.due)
+    if (next) await storage.setAlarm(Math.max(Date.now(), next.due))
     else await storage.deleteAlarm()
   }
 }
