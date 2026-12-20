@@ -83,3 +83,30 @@ test('public tool output keeps useful text, hides common secrets and limits size
     {type:'content',content:{type:'text',text:'42'}}]})
   assert.equal(log.list()[0].output,'42')
 })
+
+test('named ban tool validates guest IDs and records only a turn-local request', t => {
+  const home = mkdtempSync(join(tmpdir(), 'bob-local-mcp-'))
+  t.after(()=>rmSync(home,{recursive:true,force:true}))
+  mkdirSync(join(home,'actions'))
+  const command = join(home, 'ban_ip')
+  writeFileSync(command, source('ban'))
+  const call = (guest_id, name = 'ban_ip') => ({
+    method:'tools/call',params:{name,arguments:{guest_id}},
+  })
+  const input = [
+    {method:'initialize',params:{protocolVersion:'2025-06-18'}},
+    {method:'tools/list'},call('abcd1234'),call('#ABCD1234'),
+    call('../abcd1234'),call('ABCD4567','execute_command'),call('12345678; echo fail'),
+  ].map((body,id)=>JSON.stringify({jsonrpc:'2.0',id,...body})).join('\n')+'\n'
+  const output = spawnSync(process.execPath,[command,'--stdio'],{input,env:{HOME:home},encoding:'utf8'})
+  assert.equal(output.status,0)
+  const lines = output.stdout.trim().split('\n').map(line=>JSON.parse(line))
+  assert.equal(lines[0].result.protocolVersion,'2025-06-18')
+  assert.deepEqual(lines[1].result.tools.map(t=>t.name),['ban_ip'])
+  assert.match(lines[2].result.content[0].text,/ABCD1234/)
+  assert.match(lines[3].result.content[0].text,/ABCD1234/)
+  assert.equal(lines[4].result.isError,true)
+  assert.ok(lines[5].error)
+  assert.equal(lines[6].result.isError,true)
+  assert.deepEqual(readdirSync(join(home,'actions')),['ABCD1234'])
+})

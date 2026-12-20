@@ -15,7 +15,7 @@ import { pngBytes, snapshot } from './artifacts.js'
 import { readJSON, visible, replyText, MAX_PROMPT } from '../room.js'
 import { endpoints, destination, active } from './policy.js'
 
-const BUILD = 'home-5'
+const BUILD = 'home-6'
 const entry =
   'const BUILD=' +
   JSON.stringify(BUILD) +
@@ -58,6 +58,9 @@ export class Egress extends WorkerEntrypoint {
       try {
         const request = await readJSON(req, 524288)
         if (!Array.isArray(request.messages)) return deny(400)
+        if (Array.isArray(request.tools) &&
+            request.tools.some(t => t?.function?.name === 'mcp__bobchat__ban_ip'))
+          console.info('bobchat named tool present', permission === 'decision' ? 'decision' : 'chat')
         request.messages = withOwnerNote(request.messages, permission === 'decision')
         body = JSON.stringify(request)
       } catch {
@@ -255,6 +258,7 @@ export class BobBox extends DurableObject {
           log,
           speaker,
           apology,
+          decision,
           hint: decision ? '' : imageHint(prompt, history),
         }),
         signal: AbortSignal.timeout(90000),

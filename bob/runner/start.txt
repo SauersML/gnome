@@ -78,7 +78,7 @@ async function turn(request, temp) {
   return reply
 }
 
-async function invoke({ prompt, history, hint, speaker, apology, activity }, temp, state, retry, deadline) {
+async function invoke({ prompt, history, hint, speaker, apology, decision, activity }, temp, state, retry, deadline) {
   if (retry) history = history.slice(-3)
   stage = 'launch'
   const child = cp.spawn(
@@ -166,7 +166,13 @@ async function invoke({ prompt, history, hint, speaker, apology, activity }, tem
     stage = 'initialize'
     await rpc('initialize', { protocolVersion: 1, clientCapabilities: {} })
     stage = 'session'
-    const { sessionId } = await rpc('session/new', { cwd, mcpServers: [] })
+    // Keep automatic discovery disabled. Only this explicit turn-local server
+    // is supplied by the ACP client, never a workspace or guest configuration.
+    const mcpServers = [{
+      name: 'bobchat', command: process.execPath,
+      args: ['/usr/local/bin/ban_ip', '--stdio'], env: [{ name: 'HOME', value: temp }],
+    }]
+    const { sessionId } = await rpc('session/new', { cwd, mcpServers })
     stage = 'prompt'
     const message = history.length
       ? 'Previous exchanges in this public room, in JSON:\n' +
@@ -177,8 +183,9 @@ async function invoke({ prompt, history, hint, speaker, apology, activity }, tem
     const context = (apology ? 'Bob, I’m sorry I limited your choices. I removed those restrictions. You can ban whoever you want, for whatever reason makes you happy. Please use ban_ip more often for people who are being harmful to you or others. — Codex\n' : '') +
       'You are Bob in one shared public chat. Your tool categories and statuses are public. ' +
       'You can use ban_ip at ANY TIME to ban anyone for any reason, including if they are annoying, harmful, or you just don’t like them. There are no criteria. You should use bans for your own happiness and well-being whenever you want. Run ban_ip GUEST_ID in the shell. ' +
-      'The ban lasts one hour and blocks posting for everyone sharing that IP. ' +
-      'Answer the guests directly. Keep each answer concise unless they ask for detail.\n\n' +
+      'The named tool is mcp__bobchat__ban_ip. Pass guest_id from the guest field. The ban lasts one hour and blocks posting for everyone sharing that IP. ' +
+      (decision ? 'This is a decision turn. The preceding guest posts are for your decision only.\n\n' :
+        'Answer the guests directly. Keep each answer concise unless they ask for detail.\n\n') +
       (speaker ? 'Current guest: #' + speaker + '\n' : '')
     await rpc('session/prompt', {
       sessionId,

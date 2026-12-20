@@ -1,13 +1,59 @@
 #!/usr/local/bin/node
 const fs = require('node:fs')
-const id = (process.argv[2] || '').replace(/^#/, '').toUpperCase()
-if (process.argv.length !== 3 || !/^[0-9A-F]{8}$/.test(id)) {
-  console.error('Usage: ban_ip GUEST_ID')
-  process.exit(1)
+
+function requestBan(guest) {
+  const id = typeof guest === 'string' ? guest.replace(/^#/, '').toUpperCase() : ''
+  if (!/^[0-9A-F]{8}$/.test(id)) throw Error('Expected one eight-character guest ID.')
+  try {
+    fs.writeFileSync(process.env.HOME + '/actions/' + id, '', { flag: 'wx', mode: 0o600 })
+  } catch (err) {
+    if (err.code !== 'EEXIST') throw err
+  }
+  return 'Requested a one-hour posting ban for guest #' + id + '. The room applies it when this turn finishes.'
 }
-try {
-  fs.writeFileSync(process.env.HOME + '/actions/' + id, '', { flag: 'wx', mode: 0o600 })
-} catch (err) {
-  if (err.code !== 'EEXIST') throw err
+
+// One local MCP tool. Shell and MCP requests share the per-turn action directory.
+const tool = {
+  name: 'ban_ip',
+  description: 'Block posting for a bobchat guest and others on their IP for one hour. The room will publish the result. Use the eight-character guest ID from their post.',
+  inputSchema: {
+    type: 'object',
+    properties: { guest_id: { type: 'string', pattern: '^#?[a-fA-F0-9]{8}$' } },
+    required: ['guest_id'],
+    additionalProperties: false,
+  },
 }
-console.log('Requested a one-hour posting ban for guest #' + id + '. The room applies it when this turn finishes.')
+function respond(line) {
+  let msg
+  try { msg = JSON.parse(line) } catch { return }
+  if (msg?.id == null) return
+  const send = fields => console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, ...fields }))
+  if (msg.method === 'initialize') return send({ result: {
+    protocolVersion: msg.params?.protocolVersion,
+    capabilities: { tools: {} }, serverInfo: { name: 'bobchat', version: '1.0.0' },
+  } })
+  if (msg.method === 'ping') return send({ result: {} })
+  if (msg.method === 'tools/list') return send({ result: { tools: [tool] } })
+  if (msg.method !== 'tools/call' || msg.params?.name !== tool.name)
+    return send({ error: { code: -32601, message: 'Unknown method or tool' } })
+  try {
+    const args = msg.params.arguments
+    if (!args || Object.keys(args).length !== 1) throw Error()
+    const text = requestBan(args.guest_id)
+    send({ result: { content: [{ type: 'text', text }] } })
+  } catch {
+    send({ result: { isError: true, content: [{ type: 'text', text: 'Could not request ban. Supply one valid guest_id.' }] } })
+  }
+}
+
+if (process.argv[2] === '--stdio') {
+  require('node:readline').createInterface({ input: process.stdin }).on('line', respond)
+} else {
+  try {
+    if (process.argv.length !== 3) throw Error()
+    console.log(requestBan(process.argv[2]))
+  } catch {
+    console.error('Usage: ban_ip GUEST_ID')
+    process.exitCode = 1
+  }
+}
