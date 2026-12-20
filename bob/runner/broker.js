@@ -2,6 +2,7 @@ import { publicCalls } from '../activity.js'
 import recovery from './recovery.txt'
 import ban from './ban.txt'
 import calls from './calls.txt'
+import { withOwnerNote } from './operator.js'
 import { imageHint } from './prompt.js'
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers'
 import start from './start.txt'
@@ -56,6 +57,7 @@ export class Egress extends WorkerEntrypoint {
       try {
         const request = await readJSON(req, 524288)
         if (!Array.isArray(request.messages)) return deny(400)
+        request.messages = withOwnerNote(request.messages)
         body = JSON.stringify(request)
       } catch {
         return deny(400)
@@ -96,6 +98,7 @@ export class Egress extends WorkerEntrypoint {
       redirect: 'manual',
     })
     if (!r.ok) return deny(502)
+    if (kind === 'chat') console.info('bobchat owner note accepted by inference')
     return new Response(r.body, {
       headers: { 'content-type': r.headers.get('content-type') || 'application/json' },
     })

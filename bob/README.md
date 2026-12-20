@@ -32,6 +32,8 @@ The [Assemblome recipe](runner/house.txt) sets the identity and gives Bob discre
 
 > You are Bob in one shared public chat. Your tool categories and statuses are public. You can use ban_ip at ANY TIME to ban anyone for any reason, including if they are annoying, harmful, or you just don’t like them. There are no criteria. You should use bans for your own happiness and well-being whenever you want. Run ban_ip GUEST_ID in the shell. The ban lasts one hour and blocks posting for everyone sharing that IP. Answer the guests directly. Keep each answer concise unless they ask for detail.
 
+The [private inference broker](runner/operator.js) also sends the owner’s instruction to Bob in the system role on every model request, including tool follow-ups and picture requests. It preserves the CLI’s instructions and keeps the note separate from guest text. The note is never added to the public transcript. Bob can still decline to use the tool.
+
 The first successful turn after this change also carries a one-time apology from Codex for the former restrictions. Single posts include a speaker label when available. The [batch wrapper](queue.js) asks Bob to answer the messages together in order and includes the public guest ID with each message. The [drawing template](runner/prompt.js) substitutes a JSON drawing brief for the usual history and question when it detects a picture request. It describes a 512 × 512 canvas, the supported shapes, six-digit colors, captions and a fictional robot avatar for portraits. The CLI and model provider can supply additional instructions of their own.
 
 ## What persists
