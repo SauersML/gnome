@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content" />
     <title>bobchat</title>
     <meta name="robots" content="noindex" />
     <link rel="stylesheet" href="/bob/room.css" />
@@ -14,7 +14,7 @@
       <a href="/">gnome<span>.</span>science</a><span class="slash">/</span> bobchat
       <div id="state" role="status">Connecting</div>
     </header>
-    <main>
+    <main id="chat">
       <section id="empty">
         <svg viewBox="0 0 136 104" width="122" height="94" aria-hidden="true">
           <g fill="#a9f49f" stroke="#14291e" stroke-width="4" stroke-linejoin="round">
@@ -39,16 +39,18 @@
       <p id="notice" role="status"></p>
       <form>
         <textarea
-          rows="2"
+          rows="1"
           maxlength="1600"
           id="prompt"
           aria-label="Message Bob"
+          aria-describedby="viewer"
           placeholder="Write a message…"
           required
         ></textarea>
         <div class="actions">
-          <small id="count">0 / 1,600</small
-          ><button type="submit" aria-label="Send to everyone" disabled>
+          <small id="viewer"></small>
+          <small id="count">0 / 1,600</small>
+          <button type="submit" aria-label="Send to everyone" disabled>
             <svg
               width="23"
               height="23"

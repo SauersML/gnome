@@ -12,13 +12,18 @@ body {
   margin: 0;
   display: flex;
   flex-direction: column;
-  min-height: 100dvh;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
 }
 header {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 19px clamp(18px, 5vw, 72px);
+  padding: calc(19px + env(safe-area-inset-top, 0px)) clamp(18px, 5vw, 72px) 19px;
   font-weight: 600;
   border-bottom: 1px solid #e1e6df;
 }
@@ -61,16 +66,19 @@ header a span {
 #state.online:before {
   background: #2ca353;
 }
-main,
-footer {
-  width: min(740px, 92%);
-  margin: auto;
-}
 main {
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-anchor: none;
+  overscroll-behavior-y: contain;
   display: flex;
   flex-direction: column;
-  padding: 26px 0;
+  padding: 18px max(4%, (100% - 740px) / 2);
+}
+main > * {
+  min-width: 0;
+  flex: none;
 }
 #empty {
   margin: auto;
@@ -90,8 +98,10 @@ h1 {
   font-weight: 650;
 }
 footer {
-  position: sticky;
-  bottom: 0;
+  width: min(740px, 92%);
+  margin-inline: auto;
+  flex: none;
+  z-index: 1;
   background: #f8f9f6;
   padding: 10px 0 calc(18px + env(safe-area-inset-bottom));
   box-shadow: 0 -8px 16px #f8f9f6;
@@ -117,17 +127,30 @@ textarea {
   font: inherit;
   color: inherit;
   outline: none;
-  max-height: 25dvh;
+  font-size: max(16px, 1em);
+  min-height: 1.95em;
+  max-height: min(8em, 23dvh);
+  overflow-y: auto;
 }
 .actions {
   display: flex;
-  justify-content: space-between;
+  gap: 12px;
   align-items: center;
   color: #65736b;
 }
+#viewer {
+  color: #275339;
+  font-weight: 600;
+  font-size: 12px;
+}
+#count {
+  margin-left: auto;
+  white-space: nowrap;
+}
 form button {
-  width: 42px;
-  height: 42px;
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
   border: 0;
   border-radius: 14px;
   display: grid;
@@ -148,6 +171,7 @@ form button:disabled {
 }
 #earlier {
   align-self: center;
+  min-height: 44px;
   padding: 8px 16px;
   border: 1px solid #cdd7cd;
   border-radius: 20px;
@@ -181,11 +205,67 @@ article.user {
   padding: 12px 18px;
   margin-left: auto;
 }
+article.user.own {
+  background: #d5efd9;
+}
+article.user.own b {
+  color: #17522b;
+}
 article b {
   display: block;
   font: 600 13px/1.6 system-ui;
   color: #395642;
   margin-bottom: 5px;
+}
+@media (max-width: 540px), (max-height: 520px) {
+  header {
+    padding: calc(5px + env(safe-area-inset-top, 0px)) 4% 5px;
+  }
+  header a {
+    display: inline-flex;
+    min-height: 44px;
+    align-items: center;
+  }
+  main {
+    padding-block: 8px;
+  }
+  #empty {
+    padding: 12px 0;
+  }
+  #empty svg {
+    width: 86px;
+    height: auto;
+  }
+  article {
+    margin: 10px 0 20px;
+    line-height: 1.5;
+  }
+  article.user {
+    padding: 9px 14px;
+    max-width: 94%;
+  }
+  article.user + article.user {
+    margin-top: -10px;
+  }
+  footer {
+    padding: 6px 0 max(6px, env(safe-area-inset-bottom, 0px));
+  }
+  form {
+    padding: 8px 10px;
+    border-radius: 16px;
+  }
+  .actions {
+    gap: 8px;
+  }
+  #viewer {
+    overflow-wrap: anywhere;
+  }
+  #count {
+    font-size: 12px;
+  }
+  #notice {
+    margin: 0 0 6px;
+  }
 }
 @media (max-width: 460px) {
   header {
@@ -281,6 +361,7 @@ article.bob img {
 .markdown table {
   max-width: 100%;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
 }
 .markdown pre {
   padding: 14px 16px;
@@ -296,6 +377,7 @@ article.bob img {
   display: block;
   width: fit-content;
   border-collapse: collapse;
+  overflow-wrap: normal;
 }
 .markdown :is(th, td) {
   border: 1px solid #cdd7cd;

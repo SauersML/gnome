@@ -12,6 +12,10 @@ function setup(room, withMarkdown = false) {
   function node() {
     return {
       value: '',
+      style: {},
+      scrollTop: 0,
+      scrollHeight: 0,
+      clientHeight: 500,
       children: [],
       classList: { toggle() {} },
       addEventListener(event, handler) {
@@ -45,9 +49,18 @@ function setup(room, withMarkdown = false) {
     }
   }
   const ids = Object.fromEntries(
-    ['empty', 'earlier', 'thread', 'count', 'prompt', 'state', 'notice', 'form', 'button'].map(
-      (id) => [id, node()],
-    ),
+    [
+      'empty',
+      'chat', 'earlier',
+      'thread',
+      'viewer',
+      'count',
+      'prompt',
+      'state',
+      'notice',
+      'form',
+      'button',
+    ].map((id) => [id, node()]),
   )
   ids.form.querySelector = () => ids.button
   const document = {
@@ -56,7 +69,7 @@ function setup(room, withMarkdown = false) {
     createElement: node,
     createTextNode: (text) => ({ text }),
     documentElement: { scrollHeight: 500 },
-    body: { scrollHeight: 500 },
+    body: { scrollHeight: 500, style: {} },
     addEventListener() {},
   }
   const context = {
@@ -223,7 +236,10 @@ test('Bob formats archived and arriving replies while guest text stays literal',
   const html = card.children[1].innerHTML
   assert.match(html, /<em>Great<\/em>/)
   assert.match(html, /<pre><code class="language-js">const n = 2 &lt; 3/)
-  assert.match(html, /<a href="https:\/\/example.org\/" rel="noopener noreferrer" target="_blank">Visit<\/a>/)
+  assert.match(
+    html,
+    /<a href="https:\/\/example.org\/" rel="noopener noreferrer" target="_blank">Visit<\/a>/,
+  )
   assert.equal(card.children[2].children[0].src, '/bob/images/2/0.png')
 })
 
@@ -245,4 +261,121 @@ test('reply Markdown cannot embed active content, load external images or link t
   assert.doesNotMatch(html, /<(?:img|video|script|a)\b| style=|tracking\.png/i)
   assert.match(html, /&lt;script&gt;/)
   assert.match(html, /<table>/)
+})
+
+test('the server ID labels this browser, other guests, previews and archived turns', async () => {
+  const viewerId = 'A1B2C3D4'
+  const turns = [viewerId, 'Z9Y8X7W6', null].map((guestId, i) => ({
+    id: i + 1,
+    guestId,
+    status: 'grouped',
+    prompt: 'hi',
+  }))
+  const { ids, context } = setup({ online: true, viewerId, turns })
+  await flush()
+  const own = 'Guest #A1B2C3D4 (you)'
+  const labels = () => ids.thread.children.map((item) => item.firstElementChild.textContent)
+  assert.equal(ids.viewer.textContent, own)
+  assert.deepEqual(labels(), [own, 'Guest #Z9Y8X7W6', 'Guest'])
+  assert.equal(ids.thread.children[0].className, 'user own')
+  ids.prompt.value = 'test'
+  ids.prompt.input()
+  let accept, request
+  context.fetch = (_, options) => {
+    request = options
+    return new Promise((resolve) => {
+      accept = resolve
+    })
+  }
+  const sending = ids.form.submit({ preventDefault() {} })
+  assert.equal(request.credentials, 'same-origin')
+  assert.deepEqual(JSON.parse(request.body), { prompt: 'test' })
+  assert.equal(labels().at(-1), own)
+  accept(
+    Response.json(
+      {
+        online: true,
+        viewerId,
+        turns: [{ id: 4, guestId: viewerId, prompt: 'test', status: 'grouped' }],
+      },
+      { status: 202 },
+    ),
+  )
+  await sending
+  assert.equal(labels().at(-1), own)
+  context.fetch = async (_, options) => {
+    request = options
+    return Response.json({ online: true, viewerId: 'Z9Y8X7W6', turns: [] })
+  }
+  await context.sync()
+  assert.equal(request.credentials, 'same-origin')
+  assert.equal(ids.viewer.textContent, 'Guest #Z9Y8X7W6 (you)')
+  assert.deepEqual(labels(), [
+    'Guest #A1B2C3D4',
+    'Guest #Z9Y8X7W6 (you)',
+    'Guest',
+    'Guest #A1B2C3D4',
+  ])
+})
+
+test('hidden rows advance pagination even with no visible anchor', async () => {
+  const hidden = (id) => ({ id, status: 'hidden' })
+  const viewerId = 'A1B2C3D4'
+  const { ids, context } = setup({ online: true, viewerId, turns: [hidden(3)], hasOlder: true })
+  await flush()
+  assert.equal(ids.empty.hidden, false)
+  assert.equal(ids.earlier.hidden, false)
+  const urls = []
+  context.fetch = async (url) => {
+    urls.push(url)
+    return Response.json(
+      url.endsWith('3')
+        ? { viewerId, turns: [hidden(2)], hasOlder: true }
+        : {
+            viewerId,
+            turns: [{ id: 1, guestId: viewerId, prompt: 'old', status: 'grouped' }],
+            hasOlder: false,
+          },
+    )
+  }
+  await ids.earlier.click()
+  await ids.earlier.click()
+  assert.deepEqual(urls, ['/bob/room?before=3', '/bob/room?before=2'])
+  assert.equal(ids.earlier.hidden, true)
+  assert.equal(ids.empty.hidden, true)
+  assert.equal(ids.thread.children.length, 1)
+  assert.equal(ids.thread.firstElementChild.firstElementChild.textContent, 'Guest #A1B2C3D4 (you)')
+})
+
+test('a pending row hidden by moderation leaves no bubble or indicator', async () => {
+  const turn = { id: 1, status: 'queued', prompt: 'x' }
+  const { ids, context } = setup({ online: true, turns: [turn] })
+  await flush()
+  turn.status = 'hidden'
+  await context.sync()
+  assert.equal(ids.thread.children.length, 0)
+  assert.equal(ids.empty.hidden, false)
+  assert.equal(context.roomUrl(), '/bob/room?after=1')
+})
+
+test('phone keyboard and draft resizing preserve the reader’s scroll position', async () => {
+  const { ids, context } = setup({ online: true, turns: [] })
+  await flush()
+  ids.chat.scrollHeight = 1600
+  ids.chat.scrollTop = 100
+  context.window.visualViewport = { height: 340, scale: 1 }
+  context.sizeChat()
+  assert.equal(context.document.body.style.height,'340px')
+  assert.equal(ids.chat.scrollTop,100)
+  ids.prompt.scrollHeight = 90
+  ids.prompt.input()
+  assert.equal(ids.prompt.style.height,'90px')
+  assert.equal(ids.chat.scrollTop,100)
+  ids.chat.scrollTop=1100
+  context.window.visualViewport.height = 300
+  context.sizeChat()
+  assert.equal(ids.chat.scrollTop,1600)
+  context.window.visualViewport = {height:210, scale:2}
+  context.sizeChat()
+  assert.equal(context.document.body.style.height,'300px')
 })

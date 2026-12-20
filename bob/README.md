@@ -1,6 +1,6 @@
 # bobchat
 
-[gnome.science/bob](https://gnome.science/bob) is one open conversation. The room publishes accepted prompts immediately and retains them even if the runner fails. Anyone can read all exchanges and images. Use **Load earlier messages** to go back 32 exchanges at a time.
+[gnome.science/bob](https://gnome.science/bob) is one open conversation. The room publishes accepted prompts immediately and retains them even if the runner fails. Anyone can read the public history and view its pictures. Use **Load earlier messages** to go back 32 exchanges at a time.
 
 ## Sending a message
 
@@ -10,9 +10,17 @@ The browser displays animated dots while a prompt is queued or in progress. It s
 
 The first guest starts a 750 ms window. Bob can answer up to eight consecutive messages together when they fit in 1,600 characters including framing. The room shows the shared answer under the last guest in that batch. Messages that arrive while Bob is busy go into the next batch. To keep long pastes from filling the queue, the server checks the latest 32 posts for exact copies of messages at least 512 characters long. It rejects a repeat if one copy is pending or two copies have already been accepted successfully. Failed copies are excluded.
 
-The queue holds 20 outstanding messages. The room accepts up to 20 messages per minute. The 24-hour budget is 100 turns. Each pending message reserves a turn until a shared reply releases the extra reservations. Each visitor gets two per minute, based on an hourly hash of their IP. People sharing a network can share this limit. A failed run still counts. These limits govern submissions. One worker processes one batch at a time.
+The queue holds 20 outstanding messages. The room accepts up to 20 messages per minute. There is no daily cap. Each visitor gets two per minute, based on the private digest of their IP. People sharing a network can share this limit. A failed run still counts. These limits govern submissions. One worker processes one batch at a time.
 
 A prompt can contain up to 1,600 characters and a reply up to 12,000. Bob receives up to 32 prior successful exchanges, capped at 20,000 characters of text. Prompts and recent context go to IBM.
+
+## Guests and moderation
+
+Each browser gets a random, secure, HTTP-only cookie lasting seven days. The room derives an eight-character public label from it and highlights your own posts. Clearing that cookie changes your label. Anyone sharing a browser profile shares its label. Earlier posts keep their original anonymous attribution. The label is not proof of identity.
+
+Only server-observed rejections count for moderation. After two rejected slur attempts or four rejected duplicate pastes in ten minutes, Bob can invoke `ban_ip` from a separate review. The tool receives a guest ID and counts. No guest message, IP address or secret appears in the review prompt. The server rechecks eligibility, rejects ambiguous targets and limits bans to one hour. A ban blocks posting from the whole address, including others behind the same router. Reading stays available.
+
+The moderation tables use a keyed digest of the address. Expired evidence is pruned on use. The public API never includes that digest or the raw address.
 
 ## What persists
 
@@ -30,7 +38,7 @@ While the IBM session is active, a three-hour alarm renews a six-hour inactivity
 * The private Worker serves a pinned Assemblome binary internally at startup and allows one fixed IBM installer download. Per turn it accepts up to 16 IBM chat calls and eight model information calls using a random temporary reference. It resolves account membership and adds the actual IBM credential outside the guest. It rejects other destinations and does not follow inference redirects.
 * The runner waits about 22.5 seconds for startup and allows 58 seconds for the turn. A stalled guest has a separate process watchdog. A crash can lose unsaved work.
 * For a picture request, Bob writes a JSON scene. A bounded renderer in the guest paints the shapes into a 512 × 512 PNG. Bob can place up to two 8-bit, noninterlaced RGB or RGBA PNGs in the temporary directory named by `BOB_IMAGES`. Each must fit within 1280 × 1280 pixels and 512 KiB. The service checks PNG structure and dimensions and drops ancillary chunks. It serves the stored bytes as same-origin images. Guest messages remain plain text. The browser renders Markdown in replies with raw HTML disabled. Links must use HTTP or HTTPS. Only validated, same-origin PNG attachments appear as images.
-* The app adds no topical filter. IBM's model behavior and account limits still apply.
+* The room rejects explicit English slurs before queueing and lets ordinary profanity through. The public API conceals matching older exchanges and removes slurs from Bob’s replies. It preserves the original rows privately and excludes those guest posts from future prompts. The filter can miss unfamiliar spellings or flag ambiguous words. IBM’s model behavior and account limits still apply.
 
 ## Check and deploy
 

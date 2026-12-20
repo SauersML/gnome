@@ -1,4 +1,9 @@
-import { initRoom, enqueue, repeatedPaste, wakePending, dispatchBatch } from './queue.js'
+import { identity } from './identity.js'
+import { initBans } from './bans.js'
+import { submit, review } from './review.js'
+import { hasSlur } from './slurs.js'
+import { publicTurn } from './moderation.js'
+import { initRoom, wakePending, dispatchBatch } from './queue.js'
 import { cursorFor, historyPage } from './history.js'
 import { DurableObject } from 'cloudflare:workers'
 import page from './index.html'
@@ -17,7 +22,11 @@ const headers = {
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
   'Cache-Control': 'no-store',
 }
-const json = (data, status = 200) => Response.json(data, { status, headers })
+const json = (data, status = 200, cookie) =>
+  Response.json(data.turns ? { ...data, turns: data.turns.map(publicTurn) } : data, {
+    status,
+    headers: cookie ? { ...headers, 'Set-Cookie': cookie } : headers,
+  })
 const assets = new Map([
   ['/bob', [page, 'text/html']],
   ['/bob/', [page, 'text/html']],
@@ -31,6 +40,17 @@ export class PublicRoom extends DurableObject {
     super(ctx, env)
     this.sql = ctx.storage.sql
     initRoom(this.sql)
+    initBans(this.sql)
+    this.sql.exec(
+      'CREATE TABLE IF NOT EXISTS room_key(id INTEGER PRIMARY KEY,secret BLOB NOT NULL)',
+    )
+    this.sql.exec(
+      'INSERT OR IGNORE INTO room_key VALUES(1,?)',
+      crypto.getRandomValues(new Uint8Array(32)).buffer,
+    )
+    this.secret = new Uint8Array(
+      this.sql.exec('SELECT secret FROM room_key WHERE id=1').one().secret,
+    )
     // Repair missing wakes on a cold start, even if the next visitor only reads.
     ctx.blockConcurrencyWhile(() => wakePending(ctx.storage, 0))
   }
@@ -38,14 +58,25 @@ export class PublicRoom extends DurableObject {
     return historyPage(this.sql, cursor)
   }
   image(id, slot) {
+    const row = this.sql.exec('SELECT prompt FROM turns WHERE id=?', id).toArray()[0]
+    if (!row || hasSlur(row.prompt)) return null
     return (
       this.sql.exec('SELECT png FROM artwork WHERE turn=? AND slot=?', id, slot).toArray()[0]
         ?.png ?? null
     )
   }
-  async ask(prompt, key, cursor) {
-    const result = this.ctx.storage.transactionSync(() => enqueue(this.sql, prompt, key, cursor))
+  identify(cookie, address) {
+    return identity(
+      { headers: new Headers({ cookie: cookie, 'cf-connecting-ip': address }) },
+      this.secret,
+    )
+  }
+  async ask(prompt, guest, cursor) {
+    const result = this.ctx.storage.transactionSync(() => submit(this.sql, prompt, guest, cursor))
     if (result.status === 202) await wakePending(this.ctx.storage)
+    else if (result.status === 422 || result.status === 429) {
+      this.ctx.waitUntil(review(this.sql, this.env.RUNNER).catch(() => {}))
+    }
     return result
   }
   async alarm() {
@@ -89,23 +120,22 @@ export default {
       online = Boolean(env.RUNNER && (await env.RUNNER.ready()))
     } catch {}
     const room = env.ROOM.getByName('public-v1')
-    if (request.method === 'GET') return json({ ...(await room.state(cursor)), online })
+    const { viewerId, network, cookie } = await room.identify(
+      (request.headers.get('cookie') || '')
+        .split(';')
+        .filter((s) => s.trim().startsWith('__Host-bob-guest='))
+        .join(';'),
+      request.headers.get('cf-connecting-ip') || '',
+    )
+    if (request.method === 'GET')
+      return json({ ...(await room.state(cursor)), online, viewerId }, 200, cookie)
     if (!accepts(request)) return json({ error: 'Public room requests only.' }, 403)
     if (!online) return json({ error: 'Bob is offline.' }, 503)
     try {
       const prompt = visible((await readJSON(request, 8192)).prompt, MAX_PROMPT)
       if (!prompt) return json({ error: 'Enter a message up to 1,600 characters.' }, 400)
-      if (prompt.length >= 512 && repeatedPaste(prompt, (await room.state({})).turns))
-        return json({ error: 'That long message is already in the room.' }, 429)
-      const bucket = Math.floor(Date.now() / 3600000)
-      const identity = request.headers.get('cf-connecting-ip') ?? 'unknown'
-      const digest = await crypto.subtle.digest(
-        'SHA-256',
-        new TextEncoder().encode(bucket + '|' + identity),
-      )
-      const key = 'visitor-' + Array.from(new Uint8Array(digest).slice(0, 12)).join('-')
-      const result = await room.ask(prompt, key, cursor)
-      return json(result, result.status)
+      const result = await room.ask(prompt, { viewerId, network }, cursor)
+      return json({ ...result, viewerId }, result.status, cookie)
     } catch {
       return json({ error: 'Unable to submit this message.' }, 400)
     }

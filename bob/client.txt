@@ -2,9 +2,34 @@ const element = (id) => document.getElementById(id)
 const form = document.querySelector('form'),
   input = element('prompt'),
   button = form.querySelector('button')
-const earlier = element('earlier'),
+const chat = element('chat'),
+  earlier = element('earlier'),
   thread = element('thread')
 const pending = new Map()
+let viewerId = null
+function guestLabel(id) {
+  return id ? 'Guest #' + id + (id === viewerId ? ' (you)' : '') : 'Guest'
+}
+function setViewer(id) {
+  if (!id || id === viewerId) return
+  viewerId = id
+  element('viewer').textContent = guestLabel(id)
+  // A browser can get a fresh cookie while this tab stays open.
+  for (const article of thread.children) {
+    if (article.guestId) labelGuest(article, article.guestId)
+  }
+}
+function labelGuest(article, id) {
+  article.guestId = id
+  article.className = id && id === viewerId ? 'user own' : 'user'
+  article.firstElementChild.textContent = guestLabel(id)
+}
+function guestCard(id, prompt) {
+  const guest = card('user', '', prompt)
+  labelGuest(guest, id)
+  return guest
+}
+
 const markdown = globalThis.markdownit?.({ html: false, breaks: true, linkify: true })
 if (markdown) {
   // Replies are public input. Only allow ordinary web links and the room's own PNG attachments.
@@ -38,6 +63,28 @@ let online = false,
   sending = false,
   latest = 0,
   error = ''
+function bottomGap() {
+  return chat.scrollHeight - chat.scrollTop - chat.clientHeight
+}
+function showLatest() {
+  chat.scrollTop = chat.scrollHeight
+}
+function sizeDraft() {
+  const pinned = bottomGap() < 48
+  input.style.height = 'auto'
+  input.style.height = input.scrollHeight + 'px'
+  if (pinned) showLatest()
+}
+// Some phone keyboards resize the visual viewport alone. Leave pinch zoom alone.
+function sizeChat() {
+  const viewport = window.visualViewport
+  if (!viewport || viewport.scale !== 1) return
+  const pinned = bottomGap() < 48
+  document.body.style.height = viewport.height + 'px'
+  if (pinned) showLatest()
+}
+window.visualViewport?.addEventListener('resize', sizeChat)
+sizeChat()
 function update() {
   element('count').textContent = input.value.length + ' / 1,600'
   button.disabled = !online || sending || !input.value.trim()
@@ -54,13 +101,13 @@ function card(role, label, value) {
   article.append(title, role === 'bob' ? answerBody(value) : document.createTextNode(value))
   return article
 }
-function reply(turn) {
+function reply(turn, guest) {
   if (turn.status === 'grouped') return null
   if (turn.status === 'queued' || turn.status === 'submitted') {
     const node = document.createElement('p')
     node.className = 'progress'
     node.textContent = '...'
-    pending.set(turn.id, node)
+    pending.set(turn.id, { guest, node })
     return node
   }
   if (turn.status === 'failed')
@@ -71,6 +118,9 @@ function reply(turn) {
     img.alt = 'Drawing by Bob ' + (i + 1)
     img.src = '/bob/images/' + turn.id + '/' + i + '.png'
     img.loading = 'lazy'
+    img.onload = () => {
+      if (bottomGap() - img.height < 48 && img.height < chat.clientHeight) showLatest()
+    }
     const link = document.createElement('a')
     link.href = img.src
     link.target = '_blank'
@@ -82,23 +132,34 @@ function reply(turn) {
 }
 function cards(turns) {
   return turns.flatMap((turn) => {
-    const guest = card('user', 'Guest', turn.prompt)
-    const answer = reply(turn)
+    if (turn.status === 'hidden') return []
+    const guest = guestCard(turn.guestId, turn.prompt)
+    const answer = reply(turn, guest)
     return answer ? [guest, answer] : [guest]
   })
 }
 function render(room) {
+  setViewer(room.viewerId)
   online = room.online
   update()
-  const nearEnd = document.documentElement.scrollHeight - scrollY - innerHeight < 180
+  const nearEnd = bottomGap() < 48
+  const firstPage = !latest
+  let firstAnswer
   let changed = false
   for (const turn of room.turns) {
     const existing = pending.get(turn.id)
     if (!existing || turn.status === 'queued' || turn.status === 'submitted') continue
     pending.delete(turn.id)
-    const answer = reply(turn)
-    if (answer) existing.replaceWith(answer)
-    else existing.remove()
+    if (turn.status === 'hidden') {
+      existing.guest.remove()
+      existing.node.remove()
+    } else {
+      const answer = reply(turn, existing.guest)
+      if (answer) {
+        existing.node.replaceWith(answer)
+        firstAnswer ??= answer
+      } else existing.node.remove()
+    }
     changed = true
   }
   const fresh = room.turns.filter((t) => t.id > latest)
@@ -108,21 +169,29 @@ function render(room) {
       earlier.hidden = !room.hasOlder
     }
     latest = fresh.at(-1).id
-    element('empty').hidden = true
-    thread.append(...cards(fresh))
+    const added = cards(fresh)
+    thread.append(...added)
+    firstAnswer ??= added.find((node) => node.className === 'bob')
     changed = true
   }
   // Keep insertion points for all replies, with one indicator below the latest guest.
   const lastPending = Math.max(...pending.keys())
-  for (const [id, node] of pending) node.hidden = id !== lastPending
-  if (changed && (nearEnd || sending)) window.scrollTo(0, document.body.scrollHeight)
+  for (const [id, { node }] of pending) node.hidden = id !== lastPending
+  element('empty').hidden = Boolean(thread.firstElementChild)
+  if (changed && (firstPage || nearEnd || sending)) {
+    // Leave the first line visible when the reply spans multiple screens.
+    const bounds = firstAnswer?.getBoundingClientRect()
+    if (!firstPage && !sending && bounds?.height > chat.clientHeight) {
+      chat.scrollTop += Math.max(0, bounds.top - chat.getBoundingClientRect().top - 12)
+    } else showLatest()
+  }
 }
 function roomUrl() {
   if (pending.size) return '/bob/room?after=' + (Math.min(...pending.keys()) - 1)
   return latest ? '/bob/room?after=' + latest : '/bob/room'
 }
 async function readPage(url) {
-  const response = await fetch(url, { credentials: 'omit', signal: AbortSignal.timeout(8000) })
+  const response = await fetch(url, { credentials: 'same-origin', signal: AbortSignal.timeout(8000) })
   if (!response.ok) throw Error()
   return response.json()
 }
@@ -132,13 +201,15 @@ earlier.addEventListener('click', async () => {
   earlier.textContent = 'Loading…'
   try {
     const page = await readPage('/bob/room?before=' + oldest)
+    setViewer(page.viewerId)
     const anchor = thread.firstElementChild
-    const top = anchor.getBoundingClientRect().top
+    const top = anchor?.getBoundingClientRect().top ?? 0
     thread.prepend(...cards(page.turns))
+    element('empty').hidden = Boolean(thread.firstElementChild)
     oldest = page.turns[0]?.id ?? oldest
     earlier.hidden = !page.hasOlder
     earlier.textContent = 'Load earlier messages'
-    window.scrollBy(0, anchor.getBoundingClientRect().top - top)
+    if (anchor) chat.scrollTop += anchor.getBoundingClientRect().top - top
   } catch {
     earlier.textContent = 'Retry loading earlier messages'
   } finally {
@@ -167,22 +238,25 @@ form.addEventListener('submit', async (e) => {
   if (button.disabled) return
   const prompt = input.value
   sending = true
-  const preview = card('user', 'Guest', prompt)
+  const preview = guestCard(viewerId, prompt)
   element('empty').hidden = true
   thread.append(preview)
-  window.scrollTo(0, document.body.scrollHeight)
+  showLatest()
   error = ''
   update()
   try {
     const response = await fetch(roomUrl(), {
       method: 'POST',
-      credentials: 'omit',
+      credentials: 'same-origin',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ prompt }),
     })
     const room = await response.json()
     if (response.ok) {
-      if (prompt === input.value) input.value = ''
+      if (prompt === input.value) {
+        input.value = ''
+        sizeDraft()
+      }
       render(room)
       if (room.hasNewer) setTimeout(sync, 0)
     } else error = room.error
@@ -190,12 +264,13 @@ form.addEventListener('submit', async (e) => {
     error = 'Connection lost. Check the room before sending again.'
   } finally {
     preview.remove()
-    if (!latest) element('empty').hidden = false
+    element('empty').hidden = Boolean(thread.firstElementChild)
     sending = false
     update()
   }
 })
 input.addEventListener('input', () => {
+  sizeDraft()
   error = ''
   update()
 })

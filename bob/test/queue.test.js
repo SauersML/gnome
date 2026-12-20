@@ -199,20 +199,13 @@ test('failure to arm the watchdog leaves the whole batch available', async (t) =
   assert.equal(historyPage(storage.sql).turns.at(-1).status, 'queued')
 })
 
-test('a shared answer consumes a single daily turn, including pre-deploy batches', (t) => {
-  const sql = db(t)
-  enqueue(sql, 'a', 'x', {}, 1)
-  enqueue(sql, 'b', 'x', {}, 1)
-  const batch = takeNext(sql)
-  complete(sql, batch.id, { reply: 'both' }, batch.ids)
-  for (let i = 0; i < 98; i++) {
-    const time = (i + 1) * 61000
-    assert.equal(enqueue(sql, 'hey', 'x', {}, time).status, 202)
-    complete(sql, takeNext(sql).id, { reply: 'hey' })
+test('there is no daily cap, including rooms with a full legacy day counter', t => {
+  const sql=db(t)
+  sql.exec("INSERT INTO limits VALUES('day',100,86400001)")
+  for(let i=0;i<105;i++){
+    assert.equal(enqueue(sql,'hello','x',{},i*61000+1).status,202)
+    complete(sql,takeNext(sql).id,{reply:'ok'})
   }
-  assert.equal(enqueue(sql, '100th turn', 'x', {}, 6100000).status, 202)
-  assert.equal(enqueue(sql, 'over', 'y', {}, 6100000).status, 429)
-  assert.equal(enqueue(sql, 'new day', 'x', {}, 86400001).status, 202)
 })
 
 test('identical long pastes share one answer without hiding any guest', (t) => {
@@ -234,4 +227,25 @@ test('identical long pastes share one answer without hiding any guest', (t) => {
   assert.equal(repeatedPaste(paste, turns), true)
   assert.equal(repeatedPaste('hey', turns), false)
   assert.equal(repeatedPaste(paste, [{ prompt: paste, status: 'failed' }]), false)
+})
+
+test('blocked messages never reach inference or consume a rate reservation', (t) => {
+  const sql = db(t)
+  const paste = 'n1gg3r'
+  assert.equal(enqueue(sql, paste, 'z', {}, 1).status, 422)
+  assert.equal(sql.exec('SELECT * FROM limits').toArray().length, 0)
+  sql.exec(
+    "INSERT INTO turns(ts,prompt,reply,status) VALUES(?,?,?,'done'),(?,?,?,'queued')",
+    1,
+    paste,
+    'old reply',
+    2,
+    paste,
+    '',
+  )
+  assert.equal(enqueue(sql, 'what the hell', 'z', {}, 3).status, 202)
+  const task = takeNext(sql)
+  assert.equal(task.prompt, 'what the hell')
+  assert.deepEqual(task.history, [{ prompt: 'Hi', reply: 'Welcome' }])
+  assert.equal(historyPage(sql).turns.length, 4)
 })

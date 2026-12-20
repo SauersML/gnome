@@ -1,3 +1,5 @@
+import { hasSlur } from './slurs.js'
+import { contextTurns } from './moderation.js'
 import { visible, recent, MAX_REPLY, MAX_PROMPT } from './room.js'
 import { historyPage } from './history.js'
 
@@ -9,6 +11,7 @@ export function initRoom(sql) {
     .exec('PRAGMA table_info(turns)')
     .toArray()
     .map((c) => c.name)
+  if (!cols.includes('guestId')) sql.exec('ALTER TABLE turns ADD COLUMN guestId TEXT')
   if (!cols.includes('status'))
     sql.exec("ALTER TABLE turns ADD COLUMN status TEXT NOT NULL DEFAULT 'done'")
   if (!cols.includes('images'))
@@ -30,31 +33,17 @@ export function repeatedPaste(prompt, turns) {
   )
 }
 
-export function enqueue(sql, prompt, key, cursor, now = Date.now()) {
+export function enqueue(sql, prompt, key, cursor, now = Date.now(), guestId = null) {
+  if (hasSlur(prompt)) return { status: 422, error: 'Please remove slurs before sending.' }
   sql.exec('DELETE FROM limits WHERE until_ms <= ?', now)
   const rules = [
-    ['day', 100, 86400000],
     ['minute', 20, 60000],
     [key, 2, 60000],
   ]
   for (const [k, max, ttl] of rules) {
     const entry = sql.exec('SELECT n,until_ms FROM limits WHERE k=?', k).toArray()[0]
     if (entry && entry.n >= max) {
-      // Reserve one turn per message until it shares a completed batch.
-      // Existing counters survive deployment. Minute and network limits
-      // still count every guest submission, even when it joins a batch.
-      if (k === 'day') {
-        const shared = sql
-          .exec(
-            "SELECT count(*) AS n FROM turns WHERE status='grouped' AND ts>=? AND ts<?",
-            entry.until_ms - ttl,
-            entry.until_ms,
-          )
-          .toArray()[0].n
-        if (entry.n - shared < max) continue
-      }
-      const who =
-        k === 'day' ? 'Room daily' : k === 'minute' ? 'Room minute' : 'Your network’s minute'
+      const who = k === 'minute' ? 'Room minute' : 'Your network’s minute'
       const seconds = Math.ceil((entry.until_ms - now) / 1000)
       return {
         status: 429,
@@ -74,9 +63,10 @@ export function enqueue(sql, prompt, key, cursor, now = Date.now()) {
     sql.exec('INSERT INTO limits VALUES(?,1,?) ON CONFLICT(k) DO UPDATE SET n=n+1', k, now + ttl)
   const id = sql
     .exec(
-      "INSERT INTO turns(ts,prompt,reply,status) VALUES(?,?,'','queued') RETURNING id",
+      "INSERT INTO turns(ts,prompt,reply,status,guestId) VALUES(?,?,'','queued',?) RETURNING id",
       now,
       prompt,
+      guestId,
     )
     .toArray()[0].id
   return { status: 202, id, online: true, ...historyPage(sql, cursor) }
@@ -85,8 +75,12 @@ export function enqueue(sql, prompt, key, cursor, now = Date.now()) {
 export function takeNext(sql) {
   // An interrupted request may have had side effects. Never replay it.
   sql.exec("UPDATE turns SET status='failed' WHERE status='submitted'")
+  // Rows accepted by a previous release stay on disk. Keep them out of inference.
+  for (const row of sql.exec("SELECT id,prompt FROM turns WHERE status='queued'").toArray()) {
+    if (hasSlur(row.prompt)) sql.exec("UPDATE turns SET status='hidden' WHERE id=?", row.id)
+  }
   const waiting = sql
-    .exec("SELECT id,prompt FROM turns WHERE status='queued' ORDER BY id LIMIT 8")
+    .exec("SELECT id,prompt,guestId FROM turns WHERE status='queued' ORDER BY id LIMIT 8")
     .toArray()
   if (!waiting.length) return null
   const ids = []
@@ -98,7 +92,11 @@ export function takeNext(sql) {
     }
     const candidate = ids.length
       ? 'Answer these consecutive public chat messages together, in order. Different guests may be speaking.\n' +
-        JSON.stringify(waiting.slice(0, ids.length + 1).map((row) => row.prompt))
+        JSON.stringify(
+          waiting
+            .slice(0, ids.length + 1)
+            .map((row) => (row.guestId ? { guest: row.guestId, message: row.prompt } : row.prompt)),
+        )
       : turn.prompt
     if (candidate.length > MAX_PROMPT) break
     prompt = candidate
@@ -112,7 +110,7 @@ export function takeNext(sql) {
     .toArray()
     .reverse()
   for (const id of ids) sql.exec("UPDATE turns SET status='submitted' WHERE id=?", id)
-  return { id: ids.at(-1), ids, prompt, history: recent(previous) }
+  return { id: ids.at(-1), ids, prompt, history: recent(contextTurns(previous)) }
 }
 
 export function complete(sql, id, result, ids = [id]) {
