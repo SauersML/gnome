@@ -153,7 +153,9 @@ form button:disabled {
   border-radius: 20px;
   color: #395642;
   background: white;
-  font: 600 14px system-ui, sans-serif;
+  font:
+    600 14px system-ui,
+    sans-serif;
   cursor: pointer;
 }
 #earlier:hover {
@@ -198,4 +200,22 @@ article b {
   #empty p {
     font-size: 16px;
   }
+}
+
+.progress {
+  color: #536759;
+  font-size: 14px;
+  margin: -16px 0 24px;
+  text-align: right;
+}
+article.failed {
+  color: #8a422a;
+}
+article.bob img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 14px 0;
+  border-radius: 12px;
+  background: #fff;
 }

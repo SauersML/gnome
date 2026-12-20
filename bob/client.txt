@@ -4,60 +4,85 @@ const form = document.querySelector('form'),
   button = form.querySelector('button')
 const earlier = element('earlier'),
   thread = element('thread')
+const pending = new Map()
 let oldest = 0,
   syncing = false
 let online = false,
   sending = false,
-  busy = false,
   latest = 0,
   error = ''
 function update() {
   element('count').textContent = input.value.length + ' / 1,600'
-  button.disabled = !online || sending || busy || !input.value.trim()
-  element('state').textContent = online ? (busy || sending ? 'Thinking' : 'Online') : 'Offline'
+  button.disabled = !online || sending || !input.value.trim()
+  element('state').textContent = online ? 'Online' : 'Offline'
   element('state').classList.toggle('online', online)
   element('notice').textContent =
-    error ||
-    (!online
-      ? 'Bob is offline. Your draft stays in this tab.'
-      : sending || busy
-        ? 'Bob is working on a reply…'
-        : '')
+    error || (!online ? 'Bob is offline. Your draft stays in this tab.' : '')
+}
+function card(role, label, value) {
+  const article = document.createElement('article')
+  const title = document.createElement('b')
+  title.textContent = label
+  article.className = role
+  article.append(title, document.createTextNode(value))
+  return article
+}
+function reply(turn) {
+  if (turn.status === 'queued' || turn.status === 'submitted') {
+    const node = document.createElement('p')
+    node.className = 'progress'
+    node.textContent =
+      turn.status === 'queued' ? 'Queued' : 'Sent to the runner · waiting for a response'
+    pending.set(turn.id, { node, status: turn.status })
+    return node
+  }
+  if (turn.status === 'failed')
+    return card('failed', 'No reply', 'This request ended without a response.')
+  const node = card('bob', 'Bob', turn.reply)
+  for (let i = 0; i < turn.images; i++) {
+    const img = document.createElement('img')
+    img.alt = 'Drawing by Bob ' + (i + 1)
+    img.src = '/bob/images/' + turn.id + '/' + i + '.png'
+    img.loading = 'lazy'
+    const link = document.createElement('a')
+    link.href = img.src
+    link.target = '_blank'
+    link.rel = 'noopener'
+    link.append(img)
+    node.append(link)
+  }
+  return node
 }
 function cards(turns) {
-  const nodes = []
-  for (const turn of turns) {
-    for (const [role, label, content] of [
-      ['user', 'Guest', turn.prompt],
-      ['bob', 'Bob', turn.reply],
-    ]) {
-      const card = document.createElement('article'),
-        title = document.createElement('b')
-      card.className = role
-      title.textContent = label
-      card.append(title, document.createTextNode(content))
-      nodes.push(card)
-    }
-  }
-  return nodes
+  return turns.flatMap((turn) => [card('user', 'Guest', turn.prompt), reply(turn)])
 }
 function render(room) {
   online = room.online
-  busy = room.busy
   update()
-  const fresh = room.turns.filter((turn) => turn.id > latest)
-  if (!fresh.length) return
-  if (!oldest) {
-    oldest = fresh[0].id
-    earlier.hidden = !room.hasOlder
-  }
-  latest = fresh.at(-1).id
   const nearEnd = document.documentElement.scrollHeight - scrollY - innerHeight < 180
-  element('empty').hidden = true
-  thread.append(...cards(fresh))
-  if (nearEnd || sending) window.scrollTo(0, document.body.scrollHeight)
+  let changed = false
+  for (const turn of room.turns) {
+    const existing = pending.get(turn.id)
+    if (!existing || existing.status === turn.status) continue
+    pending.delete(turn.id)
+    existing.node.replaceWith(reply(turn))
+    changed = true
+  }
+  const fresh = room.turns.filter((t) => t.id > latest)
+  if (fresh.length) {
+    if (!oldest) {
+      oldest = fresh[0].id
+      earlier.hidden = !room.hasOlder
+    }
+    latest = fresh.at(-1).id
+    element('empty').hidden = true
+    thread.append(...cards(fresh))
+    changed = true
+  }
+  if (changed && (nearEnd || sending)) window.scrollTo(0, document.body.scrollHeight)
 }
 function roomUrl() {
+  if (pending.size) return '/bob/room?after=' + (Math.min(...pending.keys()) - 1)
   return latest ? '/bob/room?after=' + latest : '/bob/room'
 }
 async function readPage(url) {
@@ -90,7 +115,7 @@ async function sync() {
   try {
     let room
     do {
-      room = await readPage(roomUrl())
+      room = await readPage(room?.hasNewer ? '/bob/room?after=' + room.turns.at(-1).id : roomUrl())
       if (sending) return
       render(room)
     } while (room.hasNewer && !document.hidden)
@@ -106,6 +131,10 @@ form.addEventListener('submit', async (e) => {
   if (button.disabled) return
   const prompt = input.value
   sending = true
+  const preview = card('user', 'Guest · Sending…', prompt)
+  element('empty').hidden = true
+  thread.append(preview)
+  window.scrollTo(0, document.body.scrollHeight)
   error = ''
   update()
   try {
@@ -124,6 +153,8 @@ form.addEventListener('submit', async (e) => {
   } catch {
     error = 'Connection lost. Check the room before sending again.'
   } finally {
+    preview.remove()
+    if (!latest) element('empty').hidden = false
     sending = false
     update()
   }
@@ -140,4 +171,4 @@ input.addEventListener('keydown', (e) => {
 })
 sync()
 document.addEventListener('visibilitychange', sync)
-setInterval(sync, 10000)
+setInterval(sync, 2000)

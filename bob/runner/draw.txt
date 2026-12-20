@@ -1,0 +1,60 @@
+// Tiny RGB drawing library for Bob inside the container.
+const { deflateSync, crc32 } = require('node:zlib')
+function chunk(name, data) {
+  const b = Buffer.alloc(data.length + 12)
+  b.writeUInt32BE(data.length)
+  b.write(name, 4)
+  data.copy(b, 8)
+  b.writeUInt32BE(crc32(b.subarray(4, -4)), b.length - 4)
+  return b
+}
+module.exports = function canvas(w, h, bg = '#ffffff') {
+  if (![w, h].every((n) => Number.isInteger(n) && n > 0 && n <= 1280))
+    throw Error('Invalid canvas size')
+  const stride = 3 * w + 1
+  const pixels = Buffer.alloc(stride * h)
+  function rgb(c) {
+    return Array.isArray(c) ? c : Buffer.from(c.replace(/^#/, ''), 'hex')
+  }
+  function pixel(x, y, c) {
+    x = Math.round(x)
+    y = Math.round(y)
+    if (x < 0 || x >= w || y < 0 || y >= h) return
+    const p = y * stride + x * 3 + 1
+    const color = rgb(c)
+    for (let i = 0; i < 3; i++) pixels[p + i] = color[i]
+  }
+  function rect(x, y, width, height, c) {
+    const color = Array.from(rgb(c))
+    for (let i = 0; i < height; i++) for (let j = 0; j < width; j++) pixel(x + j, y + i, color)
+  }
+  function circle(x, y, r, c) {
+    const color = Array.from(rgb(c))
+    for (let i = -r; i <= r; i++)
+      for (let j = -r; j <= r; j++) if (i * i + j * j <= r * r) pixel(x + j, y + i, color)
+  }
+  function line(x, y, u, v, c, width = 1) {
+    const n = Math.max(1, Math.ceil(Math.hypot(u - x, v - y)))
+    for (let i = 0; i <= n; i++)
+      circle(x + ((u - x) * i) / n, y + ((v - y) * i) / n, Math.floor(width / 2), c)
+  }
+  function save(name = 'image.png') {
+    if (!/^[a-zA-Z0-9_-]{1,50}\.png$/.test(name)) throw Error('Use a simple PNG filename')
+    const header = Buffer.alloc(13)
+    header.writeUInt32BE(w)
+    header.writeUInt32BE(h, 4)
+    header[8] = 8
+    header[9] = 2
+    require('node:fs').writeFileSync(
+      process.env.BOB_IMAGES + '/' + name,
+      Buffer.concat([
+        Buffer.from('89504e470d0a1a0a', 'hex'),
+        chunk('IHDR', header),
+        chunk('IDAT', deflateSync(pixels)),
+        chunk('IEND', Buffer.alloc(0)),
+      ]),
+    )
+  }
+  rect(0, 0, w, h, bg)
+  return { pixel, rect, circle, line, save }
+}

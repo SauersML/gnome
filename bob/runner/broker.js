@@ -1,16 +1,23 @@
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers'
-import entry from './start.txt'
+import start from './start.txt'
+import draw from './draw.txt'
+import fileHelpers from './files.txt'
+import { pngBytes, snapshot } from './artifacts.js'
 import { readJSON, visible, MAX_REPLY, MAX_PROMPT } from '../room.js'
 import { endpoints, destination, active } from './policy.js'
 
+const entry = 'const DRAW_SOURCE=' + JSON.stringify(draw) + ';\n' + fileHelpers + '\n' + start
+const BOX_NAME = 'shared-room-v1'
+const SIX_HOURS = 21600000
 const deny = (status = 403) => new Response(null, { status })
 
 export class Egress extends WorkerEntrypoint {
   async fetch(req) {
-    const kind = destination(req, this.ctx.props.alias)
+    const alias = req.headers.get('authorization')?.slice(7)
+    const kind = destination(req, alias)
     if (!kind) return deny()
-    const box = this.env.BOX.getByName(this.ctx.props.id)
-    if (!(await box.allow(kind))) return deny(429)
+    const box = this.env.BOX.getByName(BOX_NAME)
+    if (!(await box.allow(kind, alias ?? null))) return deny(429)
     if (kind === 'install') return fetch(endpoints.install, { redirect: 'manual' })
     if (!active(this.env.SESSION, 10)) return deny(401)
     let body
@@ -65,27 +72,56 @@ export class Egress extends WorkerEntrypoint {
 }
 
 export class BobBox extends DurableObject {
-  budget = { install: 1, chat: 8, info: 4 }
-  allow(kind) {
-    return Object.hasOwn(this.budget, kind) && --this.budget[kind] >= 0
+  lease = null
+  constructor(ctx, env) {
+    super(ctx, env)
+    if (ctx.container.running)
+      ctx.blockConcurrencyWhile(() => ctx.container.setInactivityTimeout(SIX_HOURS))
+  }
+  allow(kind, alias) {
+    const lease = this.lease
+    if (!lease || Date.now() > lease.until || !Object.hasOwn(lease.budget, kind)) return false
+    if (kind !== 'install' && alias !== lease.alias) return false
+    return --lease.budget[kind] >= 0
   }
   async alarm() {
-    await this.ctx.container.destroy()
+    const container = this.ctx.container
+    if (!container.running) return
+    if (!active(this.env.SESSION, 0)) {
+      await container.destroy()
+      return
+    }
+    await container.setInactivityTimeout(SIX_HOURS)
+    await this.schedule()
   }
-  async run(id, prompt, history) {
+  async schedule() {
+    const expiry = JSON.parse(this.env.SESSION).until * 1000
+    await this.ctx.storage.setAlarm(Math.min(expiry, Date.now() + 3 * 3600000))
+  }
+  async run(prompt, history) {
+    if (this.lease) throw Error('Busy')
     const container = this.ctx.container
     const alias = crypto.randomUUID()
-    const interceptor = this.ctx.exports.Egress({ props: { id, alias } })
-    for (const url of [endpoints.install, endpoints.chat]) {
-      await container.interceptOutboundHttps(new URL(url).hostname, interceptor)
+    const cold = !container.running
+    this.lease = {
+      alias,
+      until: Date.now() + 95000,
+      budget: { install: cold ? 1 : 0, chat: 16, info: 8 },
     }
-    await this.ctx.storage.setAlarm(Date.now() + 100000)
     try {
-      container.start({
-        entrypoint: ['/usr/local/bin/node', '-e', entry],
-        env: { NODE_EXTRA_CA_CERTS: '/etc/cloudflare/certs/cloudflare-containers-ca.crt' },
-        enableInternet: false,
-      })
+      if (cold) {
+        const interceptor = this.ctx.exports.Egress({ props: {} })
+        for (const url of [endpoints.install, endpoints.chat]) {
+          await container.interceptOutboundHttps(new URL(url).hostname, interceptor)
+        }
+        container.start({
+          entrypoint: ['/usr/local/bin/node', '-e', entry],
+          env: { NODE_EXTRA_CA_CERTS: '/etc/cloudflare/certs/cloudflare-containers-ca.crt' },
+          enableInternet: false,
+        })
+      }
+      await container.setInactivityTimeout(SIX_HOURS)
+      await this.schedule()
       let ready = false
       for (let i = 0; i < 45; i++) {
         await new Promise((res) => setTimeout(res, 500))
@@ -98,7 +134,11 @@ export class BobBox extends DurableObject {
           }
         } catch {}
       }
-      if (!ready) throw Error('Sandbox unavailable')
+      if (!ready) {
+        await container.destroy()
+        throw Error('Sandbox unavailable')
+      }
+      const files = cold ? await this.ctx.storage.get('workspace') : undefined
       const lease = {
         token: alias,
         refreshToken: '',
@@ -107,20 +147,28 @@ export class BobBox extends DurableObject {
       }
       const r = await container.getTcpPort(8080).fetch('http://box/turn', {
         method: 'POST',
-        body: JSON.stringify({ prompt, history, lease }),
+        body: JSON.stringify({ prompt, history, lease, files }),
         signal: AbortSignal.timeout(58000),
       })
-      const result = await readJSON(r, 64000)
+      const result = await readJSON(r, 3200000)
+      const images = Array.isArray(result.images)
+        ? result.images.slice(0, 2).map(pngBytes).filter(Boolean)
+        : []
       const reply = visible(result.reply, MAX_REPLY)
-      if (result.stage !== 'done' || !reply || reply.includes(alias)) throw Error('Incomplete turn')
-      return { reply }
+      if (
+        !['done', 'empty'].includes(result.stage) ||
+        (!reply && !images.length) ||
+        reply.includes(alias)
+      )
+        throw Error('Incomplete turn')
+      const saved = snapshot(result.files)
+      if (saved) await this.ctx.storage.put('workspace', saved)
+      return { reply, images }
     } finally {
-      await container.destroy()
-      await this.ctx.storage.deleteAlarm()
+      this.lease = null
     }
   }
 }
-
 // Service binding only. No HTTP handler can submit a prompt.
 export default class Runtime extends WorkerEntrypoint {
   fetch() {
@@ -131,7 +179,6 @@ export default class Runtime extends WorkerEntrypoint {
   }
   async turn(prompt, history) {
     if (!this.ready() || !visible(prompt, MAX_PROMPT)) throw Error('Room unavailable')
-    const id = crypto.randomUUID()
-    return this.env.BOX.getByName(id).run(id, prompt, history)
+    return this.env.BOX.getByName(BOX_NAME).run(prompt, history)
   }
 }

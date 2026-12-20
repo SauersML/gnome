@@ -10,8 +10,8 @@
   "containers": [
     {
       "class_name": "BobBox",
-      "image": "docker.io/library/node:24-bookworm-slim",
-      "max_instances": 2,
+      "image": "docker.io/library/node:24.24-bookworm-slim",
+      "max_instances": 1,
       "instance_type": "basic",
     },
   ],

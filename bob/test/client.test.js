@@ -23,6 +23,19 @@ function setup(room) {
         this.children.unshift(...items)
       },
       append(...items) {
+        for (const item of items) {
+          item.remove = () => {
+            this.children = this.children.filter((v) => v !== item)
+          }
+          let current = item
+          const replace = (next) => {
+            const i = this.children.indexOf(current)
+            this.children.splice(i, 1, next)
+            current = next
+            next.replaceWith = replace
+          }
+          item.replaceWith = replace
+        }
         this.children.push(...items)
       },
     }
@@ -114,4 +127,35 @@ test('paging backwards preserves previously loaded messages across updates', asy
     ids.thread.children.map((c) => c.children[1].text),
     [1, 2, 3, 4].flatMap((i) => ['question ' + i, 'answer ' + i]),
   )
+})
+
+test('queued post, dispatch and reply with a drawing replace each other in place', async () => {
+  const { ids, context } = setup({ online: true, turns: [] })
+  await flush()
+  const turn = { id: 1, prompt: 'Draw it', reply: '', status: 'queued' }
+  ids.prompt.value = turn.prompt
+  ids.prompt.input()
+  let accept
+  context.fetch = () =>
+    new Promise((r) => {
+      accept = r
+    })
+  const sending = ids.form.submit({ preventDefault() {} })
+  assert.equal(ids.thread.children.at(-1).children[1].text, turn.prompt)
+  accept(Response.json({ online: true, turns: [turn] }, { status: 202 }))
+  await sending
+  assert.equal(ids.thread.children.at(-1).textContent, 'Queued')
+  ids.prompt.value = 'another'
+  ids.prompt.input()
+  assert.equal(ids.button.disabled, false)
+  turn.status = 'submitted'
+  context.fetch = async () => Response.json({ online: true, turns: [turn] })
+  await context.sync()
+  assert.match(ids.thread.children.at(-1).textContent, /Sent to the runner/)
+  turn.status = 'done'
+  turn.images = 1
+  turn.reply = 'Here'
+  await context.sync()
+  assert.equal(ids.thread.children.length, 2)
+  assert.equal(ids.thread.children[1].children[2].children[0].src, '/bob/images/1/0.png')
 })

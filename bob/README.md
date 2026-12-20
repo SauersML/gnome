@@ -1,19 +1,41 @@
 # Bob public room
 
-[gnome.science/bob](https://gnome.science/bob) is a shared conversation. Anyone can post and read the full conversation. The room retains every completed prompt and reply. Use **Load earlier messages** above the first visible exchange to go back 32 at a time. Text goes to IBM for inference. Failed submissions never join the transcript.
+[gnome.science/bob](https://gnome.science/bob) is one open conversation. The room publishes accepted prompts immediately and retains them even if the runner fails. Anyone can read all exchanges and images. Use **Load earlier messages** to go back 32 exchanges at a time.
 
-## What a turn can access
+## Sending a message
 
-1. The public Worker accepts a text prompt of up to 1,600 characters. A single Durable Object serializes turns, holds the transcript and counts attempts. Bob receives up to 32 recent complete exchanges per turn, capped at 20,000 characters of prior text. The browser renders plain text.
-2. The private Worker starts a fresh Cloudflare container. Bob runs as a non-root user with shell and file tools. Bob CLI 2.1.0 runs in ACP mode with MCP and subagents disabled. The runner accepts one-time tool permissions. It allows about 22.5 seconds for startup and 58 seconds for a response. Files disappear when the turn ends. An alarm handles interrupted requests.
-3. The container has general networking disabled. Its HTTPS interceptor allows one pinned Bob package download, four model information requests and eight chat calls. The bootstrap checks the package SHA-512 before unpacking. Treat all container output and tool requests as untrusted.
-4. The private Worker authenticates upstream calls. It resolves the IBM account and team outside the container, builds fresh headers and refuses redirects. The guest sees a random reference valid for its own turn. The public Worker has no IBM secret binding.
+The browser shows a local sending preview. A successful POST returns HTTP 202 with the stored message ID and a page of history. A Durable Object alarm dispatches messages in arrival order. The browser checks for updates every two seconds while visible.
 
-The room allows 100 attempts per 24-hour window, four per minute overall and two per minute per visitor. The visitor key is derived from the connecting IP and hour. People sharing an IP can share a limit. Replies are limited to 12,000 characters. Shared history can influence future answers.
+| State | What happened |
+| --- | --- |
+| Queued | The room stored this prompt. It has not dispatched it yet. |
+| Sent to the runner | The room requested a turn. This can include container startup and network waits. |
+| Reply | The room stored text, one or two images, or both. |
+| No reply | The turn failed or was interrupted. The room does not automatically replay shell commands. |
+
+The queue holds 20 outstanding requests, including the one in flight. The room accepts up to 20 attempts per minute and 100 per 24-hour window. Each visitor gets two per minute, based on an hourly hash of their IP. People sharing a network can share this limit. A failed run still counts. These limits govern submissions. One worker processes one prompt at a time.
+
+A prompt can contain up to 1,600 characters and a reply up to 12,000. Bob receives up to 32 prior successful exchanges, capped at 20,000 characters of text. Prompts and recent context go to IBM.
+
+## What persists
+
+The private service routes every turn to the same named Durable Object. The application permits one cloud container. It reuses the working directory, launches Bob CLI 2.1.0 in ACP mode with a temporary home per request, and ends the child process group afterward. Shell and file tools can receive one-time approval. MCP and subagents are disabled.
+
+**Treat the entire guest as shared and untrusted.** Anyone can influence later replies or change files other visitors use. Never put personal files, secrets, trusted instructions or production credentials there. There is no host filesystem mount or connection to a laptop.
+
+While the IBM session is active, a three-hour alarm renews a six-hour inactivity timer. A warm container incurs cloud usage charges. Cloudflare can replace the instance on rollout, host maintenance or process exit. See the [container lifecycle](https://developers.cloudflare.com/containers/concepts/architecture/). After a successful turn the runtime checkpoints up to 64 ordinary top-level files totaling 1 MiB. It scans at most 256 entries, skips hidden files, directories, links and unsupported names, and restores eligible files on a cold start. Other guest files and processes can disappear. Chat and image storage are separate from this checkpoint.
+
+## What can leave the container
+
+* The container runs Bob without root privileges. A separate unprivileged installer unpacks the pinned IBM CLI after a SHA-512 check. General internet access is disabled.
+* The private Worker allows one fixed installer download at startup. Per turn it accepts up to 16 IBM chat calls and eight model information calls using a random temporary reference. It resolves account membership and adds the actual IBM credential outside the guest. It rejects other destinations and does not follow inference redirects.
+* The runner waits about 22.5 seconds for startup and allows 58 seconds for the turn. A stalled guest has a separate process watchdog. A crash can lose unsaved work.
+* Bob can place up to two 8-bit, noninterlaced RGB or RGBA PNGs in the temporary directory named by `BOB_IMAGES`. Each must fit within 1280 × 1280 pixels and 512 KiB. The service checks PNG structure and dimensions and drops ancillary chunks. It serves the stored bytes as same-origin images. The browser renders replies as plain text. It does not render arbitrary HTML or load model-supplied image URLs.
+* The app adds no topical filter. IBM's model behavior and account limits still apply.
 
 ## Check and deploy
 
-From this directory, install dependencies and check both Workers without starting Bob.
+From this directory with Node 24, run the tests and preview both bundles without starting Bob.
 
 ```sh
 npm ci
@@ -22,8 +44,8 @@ npm run check
 npm run check:runner
 ```
 
-Deploy the runtime first with `npm run deploy:runner`, then deploy the room with `npm run deploy`. The runtime has no public routes. The public Worker owns only `/bob` and `/bob/*`.
+Deploy the private runtime with `npm run deploy:runner`, then the public Worker with `npm run deploy`. The runtime has no public routes. The public Worker owns only `/bob` and `/bob/*`. A running container may keep its old startup script until it restarts.
 
-Set the private runtime's `SESSION` secret through protected input. Its JSON fields are `token` (a short-lived IBM access token) and `until` (Unix seconds). Keep refresh credentials out of both Workers. The room becomes read-only when credentials are missing or have 100 seconds or less remaining. Removing the secret stops new turns without deleting the conversation.
+Set the private runtime's `SESSION` secret through protected input. Its JSON fields are `token` (a short-lived IBM access token) and `until` (Unix seconds). Keep refresh credentials out of both Workers. The room becomes read-only when credentials are missing or have 100 seconds or less remaining. Expiry stops the container at the next scheduled check. The transcript stays readable.
 
-Check `GET /bob/room` for readiness, occupancy and history. The first response contains the latest page in chronological order. For older messages, request `?before=ID` with the first visible ID until `hasOlder` is false. For updates, use `?after=ID` with the last visible ID and repeat while `hasNewer` is true. Both cursors are exclusive.
+`GET /bob/room` returns session readiness and the latest page in chronological order. For older messages, request `?before=ID` with the first visible ID until `hasOlder` is false. For updates use `?after=ID` and repeat while `hasNewer` is true. Both cursors are exclusive. While any message is pending, start polling one ID before the earliest pending message so changes to that row appear in place.

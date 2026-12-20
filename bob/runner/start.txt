@@ -6,17 +6,35 @@ const http = require('node:http'),
 const home = '/home/node',
   cwd = home + '/work',
   origin = 'https://api.us-east.bob.ibm.com'
-const settings = home + '/.bob/settings'
+fs.writeFileSync('/opt/draw.cjs', DRAW_SOURCE, { mode: 0o444 })
 const integrity =
   'cVVYYIs2od5bETiXZJt9T0rru2eVXUS/8Jjv4Z+LlvHYq4o39hDrBuYAc+eZz+fMssdjXL4gqTdQk9nNq8Ie/A=='
 process.setgroups([])
+// Unpack only the verified CLI, owned by a different unprivileged UID.
+// The long-running supervisor and all generated shell commands run as 1000.
+const installDir = '/opt/bob-cli'
+fs.mkdirSync(installDir, { mode: 0o755 })
+fs.chownSync(installDir, 1001, 1001)
+process.umask(0o022)
+const unpack = cp.spawn('/usr/bin/tar', ['xzf', '-', '--no-same-owner', '--no-same-permissions'], {
+  uid: 1001,
+  gid: 1001,
+  cwd: installDir,
+  stdio: ['pipe', 'ignore', 'ignore'],
+})
+const unpacked = new Promise((resolve) => {
+  unpack.on('exit', (code) => resolve(code === 0))
+  unpack.on('error', () => resolve(false))
+  unpack.stdin.on('error', () => resolve(false))
+})
 process.setgid(1000)
 process.setuid(1000)
 process.umask(0o077)
-for (const dir of [settings, cwd]) fs.mkdirSync(dir, { recursive: true })
+fs.mkdirSync(cwd, { recursive: true })
 process.chdir(home)
 let stage = 'download',
-  used = false,
+  busy = false,
+  restored = false,
   tools = 0
 const ready = install().catch(() => false)
 async function install() {
@@ -26,11 +44,15 @@ async function install() {
   const buf = Buffer.from(await res.arrayBuffer())
   if (crypto.createHash('sha512').update(buf).digest('base64') !== integrity) throw Error()
   stage = 'unpack'
-  cp.execFileSync('tar', ['xzf', '-'], { input: buf })
+  unpack.stdin.end(buf)
+  if (!(await unpacked)) throw Error()
   stage = 'ready'
   return true
 }
-async function turn({ prompt, history, lease }) {
+async function turn({ prompt, history, lease }, temp) {
+  const settings = temp + '/.bob/settings'
+  fs.mkdirSync(settings, { recursive: true })
+  fs.mkdirSync(temp + '/images')
   // A lease is a per-turn reference to the outbound broker, never an IBM credential.
   fs.writeFileSync(
     settings + '/auth-secrets.json',
@@ -43,7 +65,7 @@ async function turn({ prompt, history, lease }) {
   const child = cp.spawn(
     process.execPath,
     [
-      home + '/package/dist/bob.js',
+      installDir + '/package/dist/bob.js',
       'acp',
       '--disable-mcp',
       '--disable-subagents',
@@ -52,8 +74,10 @@ async function turn({ prompt, history, lease }) {
     ],
     {
       cwd,
+      detached: true,
       env: {
-        HOME: home,
+        HOME: temp,
+        BOB_IMAGES: temp + '/images',
         PATH: '/usr/local/bin:/usr/bin:/bin',
         NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS,
       },
@@ -115,17 +139,26 @@ async function turn({ prompt, history, lease }) {
     stage = 'session'
     const { sessionId } = await rpc('session/new', { cwd, mcpServers: [] })
     stage = 'prompt'
+    const instructions =
+      'This is one public, shared workspace. To show images in chat create up to two PNG files under $BOB_IMAGES during this turn. Use Node and the built-in drawing helper. Example: const c=require("/opt/draw.cjs")(640,480,"#ffffff"); c.circle(250,200,60,"#3377ff"); c.save("drawing.png"). Methods are pixel(x,y,color), rect(x,y,w,h,color), circle(x,y,r,color), line(x,y,x2,y2,color,width), save(name). Use six-digit hex or [r,g,b] colors. PNGs must be RGB/RGBA 8 bit, no interlacing, up to 1280 by 1280 and 512 KiB each. Chat automatically displays the images. Give a short caption, no file links. Use the working directory for shared files.\n'
     const message = history.length
       ? 'Previous exchanges in this public room, in JSON:\n' +
         JSON.stringify(history) +
         '\n\nCurrent message:\n' +
         prompt
       : prompt
-    await rpc('session/prompt', { sessionId, prompt: [{ type: 'text', text: message }] })
+    await rpc('session/prompt', {
+      sessionId,
+      prompt: [{ type: 'text', text: instructions + message }],
+    })
     stage = text ? 'done' : 'empty'
     return text
   } finally {
-    child.kill()
+    if (child.pid) {
+      try {
+        process.kill(-child.pid, 'SIGKILL')
+      } catch {}
+    }
   }
 }
 http
@@ -134,21 +167,56 @@ http
       res.end(stage)
       return
     }
-    if (used || req.method !== 'POST') {
-      res.writeHead(403)
+    if (busy || req.method !== 'POST' || req.url !== '/turn') {
+      res.writeHead(409)
       res.end()
       return
     }
-    used = true
+    busy = true
+    tools = 0
+    const timer = setTimeout(() => process.exit(1), 65000)
+    let temp
     try {
       if (!(await ready)) throw Error()
       let data = ''
-      for await (const part of req) data += part
-      const reply = await turn(JSON.parse(data))
-      res.end(JSON.stringify({ reply, stage, tools }))
+      req.setEncoding('utf8')
+      for await (const part of req) {
+        data += part
+        if (data.length > 1800000) throw Error()
+      }
+      const request = JSON.parse(data)
+      if (!restored) {
+        for (const item of request.files || []) {
+          if (/^[a-zA-Z0-9_-][a-zA-Z0-9_. -]{0,99}$/.test(item.name))
+            fs.writeFileSync(cwd + '/' + item.name, Buffer.from(item.data, 'base64'), {
+              flag: 'wx',
+            })
+        }
+        restored = true
+      }
+      temp = fs.mkdtempSync('/tmp/bob-')
+      let reply = ''
+      try {
+        reply = await turn(request, temp)
+      } catch {
+        stage = 'failed'
+      }
+      const images = files(temp + '/images', /^[A-Za-z0-9_.-]+[.]png$/i, 2, 1048576).map(
+        (f) => f.data,
+      )
+      if (images.length && !reply) stage = 'empty'
+      const saved = files(cwd, /^[a-zA-Z0-9_-][a-zA-Z0-9_. -]{0,99}$/, 64, 1048576)
+      res.end(JSON.stringify({ reply, stage, tools, images, files: saved }))
     } catch {
-      res.end(JSON.stringify({ stage }))
+      res.end(JSON.stringify({ stage: 'failed' }))
+    } finally {
+      clearTimeout(timer)
+      if (temp)
+        try {
+          fs.rmSync(temp, { force: true, recursive: true })
+        } catch {}
+      stage = 'ready'
+      busy = false
     }
   })
   .listen(8080)
-setTimeout(() => process.exit(0), 93000)

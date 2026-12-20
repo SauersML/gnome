@@ -1,15 +1,16 @@
+import { initRoom, enqueue, takeNext, complete } from './queue.js'
 import { cursorFor, historyPage } from './history.js'
 import { DurableObject } from 'cloudflare:workers'
 import page from './index.html'
 import style from './room.css'
 import client from './client.txt'
-import { visible, accepts, readJSON, recent, MAX_PROMPT, MAX_REPLY } from './room.js'
+import { visible, accepts, readJSON, MAX_PROMPT } from './room.js'
 
 const headers = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'Content-Security-Policy':
-    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
   'Cross-Origin-Resource-Policy': 'same-origin',
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
   'Cache-Control': 'no-store',
@@ -26,49 +27,40 @@ export class PublicRoom extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env)
     this.sql = ctx.storage.sql
-    this.sql.exec(
-      'CREATE TABLE IF NOT EXISTS turns(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, prompt TEXT, reply TEXT)',
-    )
-    this.sql.exec(
-      'CREATE TABLE IF NOT EXISTS limits(k TEXT PRIMARY KEY, n INTEGER, until_ms INTEGER)',
-    )
-    this.busy = false
+    initRoom(this.sql)
   }
   state(cursor) {
-    return { online: Boolean(this.env.RUNNER), busy: this.busy, ...historyPage(this.sql, cursor) }
+    return historyPage(this.sql, cursor)
   }
-  async ask(prompt, clientKey, cursor) {
-    if (!this.env.RUNNER) return { status: 503, error: 'Bob is offline.' }
-    if (this.busy) return { status: 409, error: 'Bob is answering another question.' }
-    const now = Date.now()
-    this.sql.exec('DELETE FROM limits WHERE until_ms <= ?', now)
-    const rules = [
-      ['day', 100, 86400000],
-      ['minute', 4, 60000],
-      [clientKey, 2, 60000],
-    ]
-    for (const [k, cap] of rules) {
-      if ((this.sql.exec('SELECT n FROM limits WHERE k=?', k).toArray()[0]?.n ?? 0) >= cap)
-        return { status: 429, error: 'Room limit reached. Try again later.' }
-    }
-    for (const [k, , ttl] of rules)
-      this.sql.exec(
-        'INSERT INTO limits VALUES(?,1,?) ON CONFLICT(k) DO UPDATE SET n=n+1',
-        k,
-        now + ttl,
-      )
-    this.busy = true
+  image(id, slot) {
+    return (
+      this.sql.exec('SELECT png FROM artwork WHERE turn=? AND slot=?', id, slot).toArray()[0]
+        ?.png ?? null
+    )
+  }
+  async ask(prompt, key, cursor) {
+    // Arrange a durable wake before accepting work, even if the sender disconnects.
+    await this.ctx.storage.setAlarm(Date.now())
+    return this.ctx.storage.transactionSync(() => enqueue(this.sql, prompt, key, cursor))
+  }
+  async alarm() {
+    if (this.running) return
+    this.running = true
     try {
-      // The internal service receives plain room text only. No user headers, IP or cookies.
-      const result = await this.env.RUNNER.turn(prompt, recent(historyPage(this.sql).turns))
-      const reply = visible(result.reply, MAX_REPLY)
-      if (!reply) throw Error('Missing reply')
-      this.sql.exec('INSERT INTO turns(ts,prompt,reply) VALUES(?,?,?)', Date.now(), prompt, reply)
-      return { status: 200, ...this.state(cursor), busy: false }
-    } catch {
-      return { status: 502, error: 'Bob could not finish this turn. Your draft is still here.' }
+      const task = this.ctx.storage.transactionSync(() => takeNext(this.sql))
+      if (!task) return
+      await this.ctx.storage.setAlarm(Date.now() + 110000)
+      try {
+        const result = await this.env.RUNNER.turn(task.prompt, task.history)
+        this.ctx.storage.transactionSync(() => complete(this.sql, task.id, result))
+      } catch {
+        this.sql.exec("UPDATE turns SET status='failed' WHERE id=?", task.id)
+      }
+      if (this.sql.exec("SELECT id FROM turns WHERE status='queued' LIMIT 1").toArray().length)
+        await this.ctx.storage.setAlarm(Date.now())
+      else await this.ctx.storage.deleteAlarm()
     } finally {
-      this.busy = false
+      this.running = false
     }
   }
 }
@@ -81,6 +73,18 @@ export default {
       const [body, type] = assets.get(path)
       return new Response(request.method === 'HEAD' ? null : body, {
         headers: { ...headers, 'Content-Type': type + '; charset=utf-8' },
+      })
+    }
+    const match = path.match(/^\/bob\/images\/([1-9]\d{0,14})\/([01])\.png$/)
+    if (match && request.method === 'GET') {
+      const bytes = await env.ROOM.getByName('public-v1').image(Number(match[1]), Number(match[2]))
+      if (!bytes) return json({ error: 'Not found' }, 404)
+      return new Response(bytes, {
+        headers: {
+          ...headers,
+          'Content-Type': 'image/png',
+          'Content-Security-Policy': "default-src 'none'; sandbox",
+        },
       })
     }
     if (path !== '/bob/room') return json({ error: 'Not found' }, 404)
