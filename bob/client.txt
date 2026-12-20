@@ -2,6 +2,10 @@ const element = (id) => document.getElementById(id)
 const form = document.querySelector('form'),
   input = element('prompt'),
   button = form.querySelector('button')
+const earlier = element('earlier'),
+  thread = element('thread')
+let oldest = 0,
+  syncing = false
 let online = false,
   sending = false,
   busy = false,
@@ -20,16 +24,9 @@ function update() {
         ? 'Bob is working on a reply…'
         : '')
 }
-function render(room) {
-  online = room.online
-  busy = room.busy
-  update()
-  if (!room.turns.length || room.turns.at(-1).id <= latest) return
-  latest = room.turns.at(-1).id
-  const nearEnd = document.documentElement.scrollHeight - scrollY - innerHeight < 180
-  element('empty').hidden = true
-  element('thread').replaceChildren()
-  for (const turn of room.turns) {
+function cards(turns) {
+  const nodes = []
+  for (const turn of turns) {
     for (const [role, label, content] of [
       ['user', 'Guest', turn.prompt],
       ['bob', 'Bob', turn.reply],
@@ -37,29 +34,71 @@ function render(room) {
       const card = document.createElement('article'),
         title = document.createElement('b')
       card.className = role
-      title.textContent =
-        label +
-        ' · ' +
-        new Date(turn.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      title.textContent = label
       card.append(title, document.createTextNode(content))
-      element('thread').append(card)
+      nodes.push(card)
     }
   }
+  return nodes
+}
+function render(room) {
+  online = room.online
+  busy = room.busy
+  update()
+  const fresh = room.turns.filter((turn) => turn.id > latest)
+  if (!fresh.length) return
+  if (!oldest) {
+    oldest = fresh[0].id
+    earlier.hidden = !room.hasOlder
+  }
+  latest = fresh.at(-1).id
+  const nearEnd = document.documentElement.scrollHeight - scrollY - innerHeight < 180
+  element('empty').hidden = true
+  thread.append(...cards(fresh))
   if (nearEnd || sending) window.scrollTo(0, document.body.scrollHeight)
 }
-async function sync() {
-  if (sending || document.hidden) return
+function roomUrl() {
+  return latest ? '/bob/room?after=' + latest : '/bob/room'
+}
+async function readPage(url) {
+  const response = await fetch(url, { credentials: 'omit', signal: AbortSignal.timeout(8000) })
+  if (!response.ok) throw Error()
+  return response.json()
+}
+earlier.addEventListener('click', async () => {
+  if (earlier.disabled || earlier.hidden) return
+  earlier.disabled = true
+  earlier.textContent = 'Loading…'
   try {
-    const response = await fetch('/bob/room', {
-      credentials: 'omit',
-      signal: AbortSignal.timeout(8000),
-    })
-    if (!response.ok) throw Error()
-    const room = await response.json()
-    if (!sending) render(room)
+    const page = await readPage('/bob/room?before=' + oldest)
+    const anchor = thread.firstElementChild
+    const top = anchor.getBoundingClientRect().top
+    thread.prepend(...cards(page.turns))
+    oldest = page.turns[0]?.id ?? oldest
+    earlier.hidden = !page.hasOlder
+    earlier.textContent = 'Load earlier messages'
+    window.scrollBy(0, anchor.getBoundingClientRect().top - top)
+  } catch {
+    earlier.textContent = 'Retry loading earlier messages'
+  } finally {
+    earlier.disabled = false
+  }
+})
+async function sync() {
+  if (syncing || sending || document.hidden) return
+  syncing = true
+  try {
+    let room
+    do {
+      room = await readPage(roomUrl())
+      if (sending) return
+      render(room)
+    } while (room.hasNewer && !document.hidden)
   } catch {
     online = false
     update()
+  } finally {
+    syncing = false
   }
 }
 form.addEventListener('submit', async (e) => {
@@ -70,7 +109,7 @@ form.addEventListener('submit', async (e) => {
   error = ''
   update()
   try {
-    const response = await fetch('/bob/room', {
+    const response = await fetch(roomUrl(), {
       method: 'POST',
       credentials: 'omit',
       headers: { 'content-type': 'application/json' },
@@ -80,6 +119,7 @@ form.addEventListener('submit', async (e) => {
     if (response.ok) {
       if (prompt === input.value) input.value = ''
       render(room)
+      if (room.hasNewer) setTimeout(sync, 0)
     } else error = room.error
   } catch {
     error = 'Connection lost. Check the room before sending again.'

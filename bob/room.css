@@ -125,7 +125,7 @@ textarea {
   align-items: center;
   color: #65736b;
 }
-button {
+form button {
   width: 42px;
   height: 42px;
   border: 0;
@@ -136,19 +136,31 @@ button {
   color: #c8ffba;
   cursor: pointer;
 }
-button:disabled {
+form button:disabled {
   color: #8e9d91;
   background: #e9efe9;
   cursor: default;
 }
-.footnote,
 #notice {
   text-align: center;
   font-size: 13px;
   color: #536759;
 }
-.footnote {
-  margin-top: 12px;
+#earlier {
+  align-self: center;
+  padding: 8px 16px;
+  border: 1px solid #cdd7cd;
+  border-radius: 20px;
+  color: #395642;
+  background: white;
+  font: 600 14px system-ui, sans-serif;
+  cursor: pointer;
+}
+#earlier:hover {
+  background: #e4efe4;
+}
+#earlier:disabled {
+  cursor: progress;
 }
 #notice:empty {
   display: none;
@@ -182,9 +194,6 @@ article b {
   }
   header a {
     font-size: 17px;
-  }
-  .footnote {
-    font-size: 12px;
   }
   #empty p {
     font-size: 16px;

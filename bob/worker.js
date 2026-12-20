@@ -1,3 +1,4 @@
+import { cursorFor, historyPage } from './history.js'
 import { DurableObject } from 'cloudflare:workers'
 import page from './index.html'
 import style from './room.css'
@@ -33,16 +34,10 @@ export class PublicRoom extends DurableObject {
     )
     this.busy = false
   }
-  history() {
-    return this.sql
-      .exec('SELECT id,ts,prompt,reply FROM turns ORDER BY id DESC LIMIT 32')
-      .toArray()
-      .reverse()
+  state(cursor) {
+    return { online: Boolean(this.env.RUNNER), busy: this.busy, ...historyPage(this.sql, cursor) }
   }
-  state() {
-    return { online: Boolean(this.env.RUNNER), busy: this.busy, turns: this.history() }
-  }
-  async ask(prompt, clientKey) {
+  async ask(prompt, clientKey, cursor) {
     if (!this.env.RUNNER) return { status: 503, error: 'Bob is offline.' }
     if (this.busy) return { status: 409, error: 'Bob is answering another question.' }
     const now = Date.now()
@@ -65,12 +60,11 @@ export class PublicRoom extends DurableObject {
     this.busy = true
     try {
       // The internal service receives plain room text only. No user headers, IP or cookies.
-      const result = await this.env.RUNNER.turn(prompt, recent(this.history()))
+      const result = await this.env.RUNNER.turn(prompt, recent(historyPage(this.sql).turns))
       const reply = visible(result.reply, MAX_REPLY)
       if (!reply) throw Error('Missing reply')
       this.sql.exec('INSERT INTO turns(ts,prompt,reply) VALUES(?,?,?)', Date.now(), prompt, reply)
-      this.sql.exec('DELETE FROM turns WHERE id <= (SELECT MAX(id)-32 FROM turns)')
-      return { status: 200, ...this.state(), busy: false }
+      return { status: 200, ...this.state(cursor), busy: false }
     } catch {
       return { status: 502, error: 'Bob could not finish this turn. Your draft is still here.' }
     } finally {
@@ -81,7 +75,8 @@ export class PublicRoom extends DurableObject {
 
 export default {
   async fetch(request, env) {
-    const path = new URL(request.url).pathname
+    const url = new URL(request.url)
+    const path = url.pathname
     if (assets.has(path) && ['GET', 'HEAD'].includes(request.method)) {
       const [body, type] = assets.get(path)
       return new Response(request.method === 'HEAD' ? null : body, {
@@ -89,12 +84,14 @@ export default {
       })
     }
     if (path !== '/bob/room') return json({ error: 'Not found' }, 404)
+    const cursor = cursorFor(url, request.method)
+    if (!cursor) return json({ error: 'Invalid history cursor.' }, 400)
     let online = false
     try {
       online = Boolean(env.RUNNER && (await env.RUNNER.ready()))
     } catch {}
     const room = env.ROOM.getByName('public-v1')
-    if (request.method === 'GET') return json({ ...(await room.state()), online })
+    if (request.method === 'GET') return json({ ...(await room.state(cursor)), online })
     if (!accepts(request)) return json({ error: 'Public room requests only.' }, 403)
     if (!online) return json({ error: 'Bob is offline.' }, 503)
     try {
@@ -107,7 +104,7 @@ export default {
         new TextEncoder().encode(bucket + '|' + identity),
       )
       const key = 'visitor-' + Array.from(new Uint8Array(digest).slice(0, 12)).join('-')
-      const result = await room.ask(prompt, key)
+      const result = await room.ask(prompt, key, cursor)
       return json(result, result.status)
     } catch {
       return json({ error: 'Unable to submit this message.' }, 400)

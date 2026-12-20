@@ -13,8 +13,14 @@ function setup(room) {
       addEventListener(event, handler) {
         this[event] = handler
       },
-      replaceChildren() {
-        this.children = []
+      get firstElementChild() {
+        return this.children[0]
+      },
+      getBoundingClientRect() {
+        return { top: 100 }
+      },
+      prepend(...items) {
+        this.children.unshift(...items)
       },
       append(...items) {
         this.children.push(...items)
@@ -22,10 +28,9 @@ function setup(room) {
     }
   }
   const ids = Object.fromEntries(
-    ['empty', 'thread', 'count', 'prompt', 'state', 'notice', 'form', 'button'].map((id) => [
-      id,
-      node(),
-    ]),
+    ['empty', 'earlier', 'thread', 'count', 'prompt', 'state', 'notice', 'form', 'button'].map(
+      (id) => [id, node()],
+    ),
   )
   ids.form.querySelector = () => ids.button
   const document = {
@@ -38,7 +43,7 @@ function setup(room) {
     addEventListener() {},
   }
   const context = {
-    window: { scrollTo() {} },
+    window: { scrollTo() {}, scrollBy() {} },
     scrollY: 0,
     innerHeight: 800,
     document,
@@ -60,6 +65,8 @@ test('room loads guest and Bob content as text and retains draft after an error'
   await flush()
   assert.equal(ids.state.textContent, 'Online')
   assert.equal(ids.empty.hidden, true)
+  assert.equal(ids.thread.children[0].children[0].textContent, 'Guest')
+  assert.equal(ids.thread.children[1].children[0].textContent, 'Bob')
   assert.equal(ids.thread.children[0].children[1].text, prompt)
   assert.equal(ids.thread.children[1].children[1].text, 'hi')
   assert.equal(ids.button.disabled, true)
@@ -83,4 +90,28 @@ test('expired session displays history and disables submission', async () => {
   assert.equal(ids.state.textContent, 'Offline')
   assert.equal(ids.button.disabled, true)
   assert.equal(ids.thread.children.length, 2)
+})
+
+test('paging backwards preserves previously loaded messages across updates', async () => {
+  const turn = (id) => ({ id, prompt: 'question ' + id, reply: 'answer ' + id })
+  const { ids, context } = setup({ online: true, busy: false, turns: [turn(3)], hasOlder: true })
+  await flush()
+  assert.equal(ids.earlier.hidden, false)
+  const requests = []
+  context.fetch = async (url) => {
+    requests.push(url)
+    return Response.json(
+      url.includes('before')
+        ? { turns: [turn(1), turn(2)], hasOlder: false }
+        : { online: true, busy: false, turns: [turn(4)], hasNewer: false },
+    )
+  }
+  await ids.earlier.click()
+  assert.equal(ids.earlier.hidden, true)
+  await context.sync()
+  assert.deepEqual(requests, ['/bob/room?before=3', '/bob/room?after=3'])
+  assert.deepEqual(
+    ids.thread.children.map((c) => c.children[1].text),
+    [1, 2, 3, 4].flatMap((i) => ['question ' + i, 'answer ' + i]),
+  )
 })
